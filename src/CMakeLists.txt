@@ -18,6 +18,7 @@
 add_subdirectory("parsing")
 add_subdirectory("optimize")
 add_subdirectory("calculator")
+add_subdirectory("gpu")
 add_subdirectory("algos")
 add_subdirectory("dynamics")
 add_subdirectory("qcg")

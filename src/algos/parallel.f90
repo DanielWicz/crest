@@ -288,6 +288,7 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   use optimize_module
   use iomod,only:makedir,directory_exist,remove
   use crest_restartlog,only:trackrestart,restart_write_dummy
+  use crest_gpu,only:gpu_relax,gpu_certify,gpu_report
   implicit none
   type(systemdata),target,intent(inout) :: env
   real(wp),intent(inout) :: xyz(3,nat,nall)
@@ -310,7 +311,8 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   type(calcdata),pointer :: mycalc
   type(timer) :: profiler
   integer :: T,Tn  !> threads and threads per core
-  logical :: nested
+  logical :: nested,done
+  integer,allocatable :: gpustate(:)
 
 !>--- decide wether to skip this call
   if (trackrestart(env)) then
@@ -382,6 +384,10 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   call profiler%init(1)
   call profiler%start(1)
 
+!>--- relax all structures at once if there is a GPU (GFN-FF only)
+  allocate (gpustate(nall),source=0)
+  call gpu_relax(calculations,nat,nall,at,xyz,gpustate)
+
 !>--- first progress printout (initializes progress variables)
   call crest_oloop_pr_progress(env,nall,0)
 
@@ -395,13 +401,13 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
 !>--- loop over ensemble
   !$omp parallel &
   !$omp shared(env,calculations,nat,nall,at,xyz,eread,grads,c,k,z,pr,wr,dump) &
-  !$omp shared(ich,ich2,mols,molsnew, nested,Tn)
+  !$omp shared(ich,ich2,mols,molsnew, nested,Tn,gpustate)
   !$omp single
   do i = 1,nall
 
     call initsignal()
     vz = i
-    !$omp task firstprivate( vz ) private(j,job,energy,io,atmp,gnorm,thread_id,zcopy)
+    !$omp task firstprivate( vz ) private(j,job,energy,io,atmp,gnorm,thread_id,zcopy,done)
     call initsignal()
 
     !>--- OpenMP nested region threads
@@ -422,8 +428,16 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
     molsnew(job)%xyz(:,:) = xyz(:,:,z)
     !$omp end critical
 
-    !>-- geometry optimization
-    call optimize_geometry(mols(job),molsnew(job),calculations(job),energy,grads(:,:,job),pr,wr,io)
+    !>-- geometry optimization, unless the double precision energy and gradient
+    !>   confirm that the GPU has converged this structure
+    done = .false.
+    if (gpustate(zcopy) == 1) then
+      call gpu_certify(molsnew(job),calculations(job),energy,grads(:,:,job),done)
+      io = 0
+    end if
+    if (.not.done) then
+      call optimize_geometry(mols(job),molsnew(job),calculations(job),energy,grads(:,:,job),pr,wr,io)
+    end if
 
     !$omp critical
     if (io == 0) then
@@ -458,6 +472,8 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
 
 !>--- finalize progress printout
   call crest_oloop_pr_progress(env,nall,-1)
+
+  call gpu_report()
 
 !>--- stop timer
   call profiler%stop(1)
@@ -565,6 +581,7 @@ subroutine crest_search_multimd(env,mol,mddats,nsim)
   use iomod,only:makedir,directory_exist,remove
   use omp_lib
   use crest_restartlog,only:trackrestart,restart_write_dummy
+  use crest_gpu,only:gpu_md_begin
   implicit none
   type(systemdata),intent(inout) :: env
   type(mddata) :: mddats(nsim)
@@ -643,6 +660,9 @@ subroutine crest_search_multimd(env,mol,mddats,nsim)
   !>--- other settings
   pr = .false.
   call profiler%init(nsim)
+
+!>--- take energies and gradients from the GPU if that is faster (GFN-FF only)
+  call gpu_md_begin(calculations,mol,nsim,maxval(mddats(:)%length_steps))
 
   !>--- run the MDs
   !$omp parallel &
@@ -886,6 +906,7 @@ subroutine crest_search_multimd2(env,mols,mddats,nsim)
   use iomod,only:makedir,directory_exist,remove
   use omp_lib
   use crest_restartlog,only:trackrestart,restart_write_dummy
+  use crest_gpu,only:gpu_md_begin
   implicit none
   !> INPUT
   type(systemdata),intent(inout) :: env
@@ -957,6 +978,9 @@ subroutine crest_search_multimd2(env,mols,mddats,nsim)
 !>--- other settings
   pr = .false.
   call profiler%init(nsim)
+
+!>--- take energies and gradients from the GPU if that is faster (GFN-FF only)
+  call gpu_md_begin(calculations,mols(1),nsim,maxval(mddats(:)%length_steps))
 
 !>--- run the MDs
   !$omp parallel &

@@ -96,6 +96,43 @@ if(NOT TARGET "gfnff::gfnff" AND WITH_GFNFF)
    add_compile_definitions(WITH_GFNFF)
 endif()
 
+# GFN-FF on NVIDIA GPUs. The CUDA kernels are kept in a separate repository, a stub
+# replaces them if there is no checkout (src/gpu/README.md). Nothing of CUDA is needed
+# to build: driver and run-time compiler (NVRTC) are opened with dlopen. If a toolkit is
+# visible now, its path is remembered as a fallback for that search.
+find_package(Threads REQUIRED)
+set(CREST_CUDAKERNELS "" CACHE STRING "Path to a checkout of crest_cudakernels, or OFF")
+set(CREST_CUDAKERNELS_DIR)
+if(CREST_CUDAKERNELS STREQUAL "")
+   foreach(_dir "${PROJECT_SOURCE_DIR}/subprojects/crest_cudakernels" "${PROJECT_SOURCE_DIR}/../crest_cudakernels")
+      if(NOT CREST_CUDAKERNELS_DIR AND EXISTS "${_dir}/engine/gfnff_cuda.c")
+         get_filename_component(CREST_CUDAKERNELS_DIR "${_dir}" ABSOLUTE)
+      endif()
+   endforeach()
+elseif(CREST_CUDAKERNELS)
+   get_filename_component(CREST_CUDAKERNELS_DIR "${CREST_CUDAKERNELS}" ABSOLUTE)
+   if(NOT EXISTS "${CREST_CUDAKERNELS_DIR}/engine/gfnff_cuda.c")
+      message(FATAL_ERROR "No CUDA kernels in ${CREST_CUDAKERNELS_DIR}. Cloning crest_cudakernels needs git >= 2.30 (SHA-256 repository)")
+   endif()
+endif()
+if(CREST_CUDAKERNELS_DIR)
+   message(STATUS "GFN-FF GPU code: kernels from ${CREST_CUDAKERNELS_DIR}")
+   find_program(CREST_NVCC nvcc PATHS ENV CUDA_HOME ENV CUDA_PATH ENV CUDA_ROOT PATH_SUFFIXES bin)
+   mark_as_advanced(CREST_NVCC)
+   if(CREST_NVCC)
+      get_filename_component(_cuda "${CREST_NVCC}" REALPATH)
+      get_filename_component(_cuda "${_cuda}" DIRECTORY)
+      get_filename_component(_cuda "${_cuda}" DIRECTORY)
+      set(CREST_CUDA_HINT "${_cuda}" CACHE PATH "CUDA toolkit searched for libnvrtc at run time")
+   endif()
+   if(CREST_CUDA_HINT)
+      message(STATUS "GFN-FF GPU code: run-time search includes ${CREST_CUDA_HINT}")
+      add_compile_definitions($<$<COMPILE_LANGUAGE:C>:GFFCU_CUDA_HINT="${CREST_CUDA_HINT}">)
+   endif()
+else()
+   message(STATUS "GFN-FF GPU code: no kernels, CPU only")
+endif()
+
 # GFN0-xTB
 if(NOT TARGET "gfn0::gfn0" AND WITH_GFN0)
    find_package("gfn0" REQUIRED)
@@ -197,6 +234,8 @@ target_link_libraries(
    PUBLIC
    ${BLAS_LIBRARIES}
    ${LAPACK_LIBRARIES}
+   ${CMAKE_DL_LIBS}
+   Threads::Threads
    $<$<BOOL:${LINK_OpenMP}>:OpenMP::OpenMP_Fortran>
    $<$<BOOL:${WITH_TBLITE}>:tblite::tblite>
    $<$<BOOL:${WITH_GFN0}>:gfn0::gfn0>
@@ -242,6 +281,8 @@ if (WITH_OBJECT AND NOT STATICBUILD)
       PUBLIC
       ${BLAS_LIBRARIES}
       ${LAPACK_LIBRARIES}
+      ${CMAKE_DL_LIBS}
+      Threads::Threads
       $<$<BOOL:${WITH_OpenMP}>:OpenMP::OpenMP_Fortran>
       $<$<BOOL:${WITH_TBLITE}>:tblite::tblite>
       $<$<BOOL:${WITH_GFN0}>:gfn0::gfn0>

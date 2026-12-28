@@ -169,6 +169,7 @@ module calc_type
 
 !>--- GFN-FF data
     type(gfnff_data),allocatable :: ff_dat
+    integer :: ffgpu = 0 !> id of ff_dat's topology on the GPU, 0 = CPU code (see crest_gpu.F90)
 
 !>--- libpvol data
     integer  :: pvmodel = 1            !> libpvol model type (0=XHCFF, 1=PV)

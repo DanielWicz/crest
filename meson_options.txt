@@ -72,4 +72,9 @@ option(
   value: true,
   description: 'build with lwONIOM integration',
 )
-
+option(
+  'cudakernels',
+  type: 'string',
+  value: '',
+  description: 'path to a checkout of crest_cudakernels (default: search next to crest), or off',
+)

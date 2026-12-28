@@ -17,6 +17,7 @@
 subdir('qcg')
 subdir('dynamics')
 subdir('calculator')
+subdir('gpu')
 subdir('optimize')
 subdir('algos')
 subdir('parsing')

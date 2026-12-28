@@ -33,6 +33,7 @@ module api_engrad
   use tblite_api
   use gfn0_api
   use gfnff_api
+  use gfnff_gpu,only:gfnff_gpu_sp
   use libpvol_api
   use lj
   implicit none
@@ -257,6 +258,7 @@ contains    !> MODULE PROCEDURES START HERE
 
 !>--- populate parameters and neighbourlists
     if (loadnew) then
+      calc%ffgpu = 0 !> the GPU has the previous topology
       call gfnff_api_setup(mol,calc%chrg,calc%ff_dat,iostatus,pr,calc%prch)
     end if
     !$omp end critical
@@ -264,7 +266,9 @@ contains    !> MODULE PROCEDURES START HERE
 
 !>--- do the engrad call
     call initsignal()
-    call gfnff_sp(mol,calc%ff_dat,energy,grad,iostatus)
+    io = 1
+    if (calc%ffgpu > 0) call gfnff_gpu_sp(calc%ffgpu,mol%nat,mol%xyz,calc%ff_dat,energy,grad,io)
+    if (io /= 0) call gfnff_sp(mol,calc%ff_dat,energy,grad,iostatus)
     if (iostatus /= 0) return
 
 !>--- printout

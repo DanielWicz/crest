@@ -227,6 +227,30 @@ if get_option('WITH_GFN0')
  exe_deps += gfn0_dep
 endif
 
+# GFN-FF on NVIDIA GPUs: external kernels or a stub, see src/gpu/README.md.
+# Driver and NVRTC are opened with dlopen at run time.
+exe_deps += meson.get_compiler('c').find_library('dl', required: false)
+exe_deps += dependency('threads')
+cudakernels_dir = ''
+_opt = get_option('cudakernels')
+if _opt == ''
+ foreach d : [meson.project_source_root() / 'subprojects' / 'crest_cudakernels', meson.project_source_root() / '..' / 'crest_cudakernels']
+  if cudakernels_dir == '' and import('fs').is_file(d / 'engine' / 'gfnff_cuda.c')
+   cudakernels_dir = d
+  endif
+ endforeach
+elif _opt.to_lower() != 'off'
+ cudakernels_dir = _opt
+endif
+if cudakernels_dir != ''
+ nvcc_prog = find_program('nvcc', required: false)
+ if nvcc_prog.found()
+  add_project_arguments('-DGFFCU_CUDA_HINT="@0@"'.format(
+    import('fs').parent(import('fs').parent(nvcc_prog.full_path()))), language: 'c')
+ endif
+endif
+message('GFN-FF GPU kernels: ' + (cudakernels_dir != '' ? cudakernels_dir : 'none, CPU only'))
+
 # GFN-FF
 if get_option('WITH_GFNFF')
  add_project_arguments('-DWITH_GFNFF', language: 'fortran')

@@ -306,7 +306,8 @@ contains  !> MODULE PROCEDURES START HERE
     printcount = 1
 !===============================================================!
 !===============================================================!
-!>--- begin MD loop
+!>--- begin MD loop. Concurrent simulations on the GPU are evaluated together
+    call md_gpu_client(calc,1)
     MD: do t = 1,dat%length_steps
       call initsignal()
 
@@ -461,6 +462,7 @@ contains  !> MODULE PROCEDURES START HERE
       printcount = printcount+1
 
     end do MD
+    call md_gpu_client(calc,-1)
 !>--- finish MD loop
 !===============================================================!
 !===============================================================!
@@ -510,6 +512,21 @@ contains  !> MODULE PROCEDURES START HERE
 
     return
   end subroutine dynamics
+
+!========================================================================================!
+  subroutine md_gpu_client(calc,delta)
+!************************************************************
+!* tell the GPU code that this thread starts (+1) or stops
+!* (-1) to request energies regularly
+!************************************************************
+    use gfnff_gpu,only:gfnff_gpu_client
+    type(calcdata),intent(in) :: calc
+    integer,intent(in) :: delta
+    integer :: i
+    do i = 1,calc%ncalculations
+      call gfnff_gpu_client(calc%calcs(i)%ffgpu,delta)
+    end do
+  end subroutine md_gpu_client
 
 !========================================================================================!
   subroutine mdautoset(dat,iostatus)

@@ -10,3 +10,10 @@ _build*
 _dist*
 src/crest
 bin/
+
+# the CUDA kernels are kept elsewhere, never add them here
+subprojects/crest_cudakernels
+*.cu
+gfnff_kernels*
+gfnff_cuda.c
+gfnff_cuda.h
