@@ -98,6 +98,7 @@ subroutine crest_sploop(env,nat,nall,at,xyz,eread,ok)
   use strucrd
   use optimize_module
   use iomod,only:makedir,directory_exist,remove
+  use crest_gpu,only:gpu_tb_energies
   implicit none
   type(systemdata),intent(inout) :: env
   real(wp),intent(inout) :: xyz(3,nat,nall)
@@ -186,6 +187,8 @@ subroutine crest_sploop(env,nat,nall,at,xyz,eread,ok)
   eread(:) = 0.0_wp
   grads(:,:,:) = 0.0_wp
   allocate (oktmp(nall),source=.false.)
+!>--- all energies at once if there is a GPU (GFN2-xTB and g-xTB)
+  call gpu_tb_energies(calculations,nat,nall,at,xyz,eread,oktmp)
 !>--- loop over ensemble
   !$omp parallel &
   !$omp shared(env,calculations,nat,nall,at,xyz,eread,grads,c,k,z,pr,wr) &
@@ -213,7 +216,12 @@ subroutine crest_sploop(env,nat,nall,at,xyz,eread,ok)
     !$omp end critical
 
     !>-- engery+gradient call
-    call engrad(mols(job),calculations(job),energy,grads(:,:,job),io)
+    if (oktmp(zcopy)) then
+      energy = eread(zcopy)
+      io = 0
+    else
+      call engrad(mols(job),calculations(job),energy,grads(:,:,job),io)
+    end if
 
     !$omp critical
     if (io == 0) then
@@ -288,7 +296,7 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   use optimize_module
   use iomod,only:makedir,directory_exist,remove
   use crest_restartlog,only:trackrestart,restart_write_dummy
-  use crest_gpu,only:gpu_relax,gpu_certify,gpu_report
+  use crest_gpu,only:gpu_relax,gpu_certify,gpu_report,gpu_tb_optimize
   implicit none
   type(systemdata),target,intent(inout) :: env
   real(wp),intent(inout) :: xyz(3,nat,nall)
@@ -313,6 +321,7 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   integer :: T,Tn  !> threads and threads per core
   logical :: nested,done
   integer,allocatable :: gpustate(:)
+  real(wp),allocatable :: gpugrad(:,:,:),gpulevel(:,:)
 
 !>--- decide wether to skip this call
   if (trackrestart(env)) then
@@ -387,6 +396,9 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
 !>--- relax all structures at once if there is a GPU (GFN-FF only)
   allocate (gpustate(nall),source=0)
   call gpu_relax(calculations,nat,nall,at,xyz,gpustate)
+!>--- GFN2-xTB and g-xTB: the regular optimiser, with energies from the GPU in batches
+  eread(:) = 0.0_wp
+  call gpu_tb_optimize(calculations,nat,nall,at,xyz,eread,gpulevel,gpugrad,gpustate)
 
 !>--- first progress printout (initializes progress variables)
   call crest_oloop_pr_progress(env,nall,0)
@@ -396,12 +408,11 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   c = 0  !> counter of successfull optimizations
   k = 0  !> counter of total optimization (fail+success)
   z = 0  !> counter to perform optimization in right order (1...nall)
-  eread(:) = 0.0_wp
   grads(:,:,:) = 0.0_wp
 !>--- loop over ensemble
   !$omp parallel &
   !$omp shared(env,calculations,nat,nall,at,xyz,eread,grads,c,k,z,pr,wr,dump) &
-  !$omp shared(ich,ich2,mols,molsnew, nested,Tn,gpustate)
+  !$omp shared(ich,ich2,mols,molsnew, nested,Tn,gpustate,gpugrad,gpulevel)
   !$omp single
   do i = 1,nall
 
@@ -433,6 +444,12 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
     done = .false.
     if (gpustate(zcopy) == 1) then
       call gpu_certify(molsnew(job),calculations(job),energy,grads(:,:,job),done)
+      io = 0
+    else if (gpustate(zcopy) == 2) then
+      energy = eread(zcopy)
+      grads(:,:,job) = gpugrad(:,:,zcopy)
+      calculations(job)%etmp = gpulevel(:,zcopy) !> printed with the ensemble
+      done = .true.
       io = 0
     end if
     if (.not.done) then

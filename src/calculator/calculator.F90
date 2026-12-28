@@ -26,6 +26,7 @@ module crest_calculator
 !>--- potentials and API's
   use subprocess_engrad !> driver exports for subprocesses
   use api_engrad  !> contains many potentials
+  use crest_tbgpu,only:tbgpu_engrad
 !>--- other
   use constraints
   use nonadiabatic_module
@@ -325,6 +326,7 @@ contains  !> MODULE PROCEDURES START HERE
     integer,intent(out)          :: iostatus
     integer :: pnat
     real(wp) :: dum1,dum2
+    logical :: done
 
     !> iostatus is intent(out) and used to be left UNSET on two paths (the
     !> bounds guard below and the select-case fallthrough), so the caller kept
@@ -338,6 +340,12 @@ contains  !> MODULE PROCEDURES START HERE
     end if
 
     pnat = molptr%nat
+
+    !>--- the GPU, if the level has been registered. Failed SCFs are repeated below
+    if (calc%calcs(id)%tbgpu > 0) then
+      call tbgpu_engrad(molptr,calc%calcs(id),calc%etmp(id),calc%grdtmp(:,1:pnat,id),done)
+      if (done) return
+    end if
 
     !>--- select the calculation type
     select case (calc%calcs(id)%id)

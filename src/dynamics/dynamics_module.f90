@@ -520,11 +520,13 @@ contains  !> MODULE PROCEDURES START HERE
 !* (-1) to request energies regularly
 !************************************************************
     use gfnff_gpu,only:gfnff_gpu_client
+    use crest_tbgpu,only:tbgpu_client
     type(calcdata),intent(in) :: calc
     integer,intent(in) :: delta
     integer :: i
     do i = 1,calc%ncalculations
       call gfnff_gpu_client(calc%calcs(i)%ffgpu,delta)
+      if (calc%id == 0.or.calc%id == i) call tbgpu_client(calc%calcs(i)%tbgpu,delta)
     end do
   end subroutine md_gpu_client
 

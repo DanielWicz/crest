@@ -1,8 +1,9 @@
-# GFN-FF on NVIDIA GPUs
+# GFN-FF, GFN2-xTB and g-xTB on NVIDIA GPUs
 
-This directory holds the crest side only: the Fortran interface (`gfnff_gpu.F90`), the
-decision when to use a GPU (`crest_gpu.F90`) and a stub. The CUDA kernels and the engine
-that drives them are not part of this repository. **Do not add kernel sources here.**
+This directory holds the crest side only: the interfaces for GFN-FF (`gfnff_gpu.F90`) and
+for GFN2-xTB and g-xTB (`tblite_gpu.F90`, `pool.c`), the decision when to use a GPU
+(`crest_gpu.F90`) and a stub. The CUDA kernels and the engines that drive them are not part
+of this repository. **Do not add kernel sources here.**
 
 Without the kernels crest builds and runs as usual, on the CPU.
 
@@ -18,8 +19,24 @@ CMake and meson use the first checkout they find of
 2. `subprojects/crest_cudakernels`,
 3. `../crest_cudakernels`, next to the crest source.
 
+GFN2-xTB and g-xTB run through tblite and need a version of it with the module `tblite_gpu`.
+The one fetched by default does not have it, crest is then built without this part. A checkout
+in `../tblite` is found by itself (CMake), other places are given with `-DCREST_TBLITE=<path>`,
+`OFF` returns to the default version. For meson link the checkout to `subprojects/tblite`. The
+kernels are found by the build of tblite, see `src/tblite/gpu/README.md` there.
+
 The CUDA toolkit is not needed to build. At run time crest needs the NVIDIA driver and
-`libnvrtc`, and falls back to the CPU if one of them is missing.
+`libnvrtc`, for GFN2-xTB and g-xTB also `libcublas` and `libcusolver` of CUDA 12.6 or newer,
+and falls back to the CPU if one of them is missing.
+
+## What runs on the GPU
+
+- GFN-FF: optimisations, single points, MD and metadynamics.
+- `--gfn2` and `--gxtb`, in the gas phase, with ALPB and with GBSA (g-xTB: ALPB for water and
+  octanol): the same calculations, for all structures of an ensemble together. The `xtb`
+  program is not started for them. Results are those of `xtb` within the SCF thresholds.
+- Not: other properties than energy and gradient (dipole moments, bond orders), numerical
+  Hessians, open shells with g-xTB, f elements. These are left to the CPU as before.
 
 ## Running
 
@@ -27,5 +44,9 @@ The GPU is used automatically where it is faster. `CREST_GPU=off` disables it,
 `CREST_GPU=force` skips the check whether it is worth the start-up time,
 `CREST_GPU_DEVICE=n` selects a device and `CREST_GPU_VERBOSE=1` reports what happens.
 
-Compiled kernels are kept in `~/.cache/gfnff-gpu` (`CREST_GPU_CACHE=directory` or `off`), so only
-the first run with a molecule of a given size and composition has to compile them.
+Structures are most efficiently computed in batches of 32 or more. crest runs more optimisations
+at a time than there are threads (`-T`) for this reason; the CPU work stays within `-T`.
+
+Compiled kernels are kept in `~/.cache/gfnff-gpu` and `~/.cache/tblite-gpu`
+(`CREST_GPU_CACHE` and `TBLITE_GPU_CACHE`: a directory, or `off`), so only the first run with
+a molecule of a given size and composition has to compile them.

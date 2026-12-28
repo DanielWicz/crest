@@ -171,6 +171,11 @@ module calc_type
     type(gfnff_data),allocatable :: ff_dat
     integer :: ffgpu = 0 !> id of ff_dat's topology on the GPU, 0 = CPU code (see crest_gpu.F90)
 
+!>--- GFN2-xTB and g-xTB on the GPU (see gpu/tblite_gpu.F90)
+    integer :: tbgpu = 0 !> number of the system in the engine, 0 = CPU code
+    real(wp),allocatable :: tbgpu_wf(:)     !> density of the last call, start of the next SCF
+    real(wp),allocatable :: tbgpu_xyz(:,:)  !> and its structure
+
 !>--- libpvol data
     integer  :: pvmodel = 1            !> libpvol model type (0=XHCFF, 1=PV)
     integer  :: ngrid = 1202           !> lebedev grid points per atom

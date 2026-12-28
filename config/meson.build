@@ -201,6 +201,10 @@ if get_option('WITH_TBLITE')
    default_options: ['default_library=static', 'api=false'],
  )
  exe_deps += tblite_dep
+ # GFN2-xTB and g-xTB on NVIDIA GPUs need a tblite with this interface (src/gpu/README.md)
+ if import('fs').is_file(meson.project_source_root() / 'subprojects' / 'tblite' / 'src' / 'tblite' / 'gpu.f90')
+  add_project_arguments('-DWITH_TBLITE_GPU', language: 'fortran')
+ endif
 endif
 
 # TOML-F

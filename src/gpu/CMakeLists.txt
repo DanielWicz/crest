@@ -6,6 +6,8 @@ set(dir "${CMAKE_CURRENT_SOURCE_DIR}")
 list(APPEND srcs
   "${dir}/gfnff_gpu.F90"
   "${dir}/crest_gpu.F90"
+  "${dir}/tblite_gpu.F90"
+  "${dir}/pool.c"
 )
 
 if(CREST_CUDAKERNELS_DIR)
