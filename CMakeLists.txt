@@ -78,12 +78,6 @@ if(NOT TARGET "test-drive::test-drive" AND WITH_TESTS)
    find_package("test-drive" REQUIRED)
 endif()
 
-# TOML-F (needs to be imported before tblite)
-if(NOT TARGET "toml-f::toml-f" AND WITH_TOMLF)
-   find_package("toml-f" REQUIRED)
-   add_compile_definitions(WITH_TOMLF)
-endif()
-
 # tblite. A checkout with GPU support next to crest is preferred to the version fetched otherwise
 set(CREST_TBLITE "" CACHE STRING "Path to a checkout of tblite, or OFF for the default version")
 if(NOT TARGET "tblite::tblite" AND WITH_TBLITE)
@@ -101,9 +95,21 @@ if(NOT TARGET "tblite::tblite" AND WITH_TBLITE)
    endif()
    if(_tblite_dir)
       message(STATUS "tblite: ${_tblite_dir}")
+      # its dependencies in the versions it needs
+      list(INSERT CMAKE_MODULE_PATH 0 "${_tblite_dir}/config/cmake")
       set(TBLITE_FIND_METHOD "fetch")
-      set(FETCHCONTENT_SOURCE_DIR_TBLITE "${_tblite_dir}" CACHE PATH "Source of tblite" FORCE)
+      set(FETCHCONTENT_SOURCE_DIR_TBLITE "${_tblite_dir}")
    endif()
+endif()
+
+# TOML-F (needs to be imported before tblite)
+if(NOT TARGET "toml-f::toml-f" AND WITH_TOMLF)
+   find_package("toml-f" REQUIRED)
+   add_compile_definitions(WITH_TOMLF)
+endif()
+
+# tblite
+if(NOT TARGET "tblite::tblite" AND WITH_TBLITE)
    find_package("tblite" REQUIRED)
    add_compile_definitions(WITH_TBLITE)
    # GFN2-xTB and g-xTB on NVIDIA GPUs need a tblite with this interface (src/gpu/README.md)
