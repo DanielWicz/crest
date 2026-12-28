@@ -10,6 +10,7 @@
  * away while it waits for the GPU (crest_pool_wait_begin, crest_pool_wait_end). */
 #include <pthread.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 typedef struct { void (*fn)(int); int id; } Job;
@@ -24,6 +25,19 @@ void crest_pool_wait_begin(void) { if (member) leave(); }
 void crest_pool_wait_end(void) { if (member) enter(); }
 
 static void *start(void *p) { Job *j = p; member = 1; enter(); j->fn(j->id); leave(); return 0; }
+
+/* Memory (bytes) which can still be reserved, if the system limits reservations
+ * (vm.overcommit_memory = 2). Stacks count in full there, although hardly used. */
+static double headroom(void) {
+  int mode = 0; double limit = 0, used = 0; char line[128]; FILE *f = fopen("/proc/sys/vm/overcommit_memory", "r");
+  if (f) { if (fscanf(f, "%d", &mode) != 1) mode = 0; fclose(f); }
+  if (mode != 2 || !(f = fopen("/proc/meminfo", "r"))) return 1e18;
+  while (fgets(line, sizeof line, f)) { sscanf(line, "CommitLimit: %lf", &limit); sscanf(line, "Committed_AS: %lf", &used); }
+  fclose(f); return limit > used ? 1024*(limit-used) : 0;
+}
+
+/* number of threads, at most n, for which there is enough memory */
+int crest_pool_size(int n, size_t stack) { const double most = 0.2*headroom()/(double)stack; return n <= most ? n : most > 1 ? (int)most : 1; }
 
 /* run fn(1) ... fn(n); returns the number of threads that could be started */
 int crest_pool_run(int n, int ncpu, size_t stack, void (*fn)(int)) {

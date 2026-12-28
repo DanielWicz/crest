@@ -453,7 +453,7 @@ contains  !> MODULE PROCEDURES START HERE
     call gpu_tb_begin(calcs,nat,at,xyz(:,:,1),40*nall,used)
     if (.not.used) return
     t0 = omp_get_wtime()
-    n = min(nall,maxpool)
+    n = tbgpu_poolsize(min(nall,maxpool),nat)
     pool%nat = nat
     pool%nall = nall
     pool%next = 0

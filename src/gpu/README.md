@@ -47,6 +47,10 @@ The GPU is used automatically where it is faster. `CREST_GPU=off` disables it,
 Structures are most efficiently computed in batches of 32 or more. crest runs more optimisations
 at a time than there are threads (`-T`) for this reason; the CPU work stays within `-T`.
 
+On machines which limit the memory that can be reserved (`vm.overcommit_memory=2`) runs stop with
+"Cannot allocate memory" when all jobs together reach the limit. Most of what crest reserves is
+`OMP_STACKSIZE` times the number of threads; 256M is enough for a few hundred atoms.
+
 Compiled kernels are kept in `~/.cache/gfnff-gpu` and `~/.cache/tblite-gpu`
 (`CREST_GPU_CACHE` and `TBLITE_GPU_CACHE`: a directory, or `off`), so only the first run with
 a molecule of a given size and composition has to compile them.

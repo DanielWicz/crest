@@ -49,7 +49,7 @@ module crest_tbgpu
   private
 
   public :: tbgpu_register,tbgpu_engrad,tbgpu_energies,tbgpu_client,tbgpu_supported,tbgpu_message
-  public :: tbgpu_pool,tbgpu_cost
+  public :: tbgpu_pool,tbgpu_poolsize,tbgpu_cost
 
   integer,parameter :: maxsys = 32
 #ifdef WITH_TBLITE_GPU
@@ -69,6 +69,12 @@ module crest_tbgpu
     end subroutine crest_pool_wait_begin
     subroutine crest_pool_wait_end() bind(C)
     end subroutine crest_pool_wait_end
+    function crest_pool_size(n,stack) bind(C) result(threads)
+      import :: c_int,c_size_t
+      integer(c_int),value :: n
+      integer(c_size_t),value :: stack
+      integer(c_int) :: threads
+    end function crest_pool_size
     function crest_pool_run(n,ncpu,stack,fn) bind(C) result(started)
       import :: c_int,c_size_t,c_funptr
       integer(c_int),value :: n,ncpu
@@ -361,11 +367,28 @@ contains  !> MODULE PROCEDURES START HERE
 #endif
   end subroutine tbgpu_client
 
+  function stacksize(nat) result(stack)
+!*************************************************************************
+!* Stack of a thread which optimises a structure: it has to hold the
+!* automatic arrays of the optimiser, which grow with (3 nat)^2
+!*************************************************************************
+    integer,intent(in) :: nat
+    integer(c_size_t) :: stack
+    stack = 16_c_size_t*1024_c_size_t**2+10_c_size_t*8_c_size_t*(3_c_size_t*nat)**2
+  end function stacksize
+
+  integer function tbgpu_poolsize(n,nat)
+!*************************************************************************
+!* How many threads, n at most, tbgpu_pool should be called with
+!*************************************************************************
+    integer,intent(in) :: n,nat
+    tbgpu_poolsize = crest_pool_size(int(n,c_int),stacksize(nat))
+  end function tbgpu_poolsize
+
   subroutine tbgpu_pool(n,ncpu,nat,fn,started)
 !*************************************************************************
 !* Run fn(1) ... fn(n) in n threads of which ncpu compute at a time, see
-!* pool.c. The stack has to hold the automatic arrays of the optimiser,
-!* which grow with (3 nat)^2.
+!* pool.c
 !*************************************************************************
     integer,intent(in) :: n,ncpu,nat
     integer,intent(out) :: started
@@ -375,9 +398,7 @@ contains  !> MODULE PROCEDURES START HERE
         integer(c_int),value :: i
       end subroutine fn
     end interface
-    integer(c_size_t) :: stack
-    stack = 64_c_size_t*1024_c_size_t**2+10_c_size_t*8_c_size_t*(3_c_size_t*nat)**2
-    started = crest_pool_run(int(n,c_int),int(ncpu,c_int),stack,c_funloc(fn))
+    started = crest_pool_run(int(n,c_int),int(ncpu,c_int),stacksize(nat),c_funloc(fn))
   end subroutine tbgpu_pool
 
 !========================================================================================!
