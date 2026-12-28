@@ -239,8 +239,7 @@ contains  !> MODULE PROCEDURES START HERE
 #ifdef WITH_TBLITE_GPU
   subroutine add_solvation(calc,smol,level,error)
 !*************************************************************************
-!* ALPB or GBSA with the kernels and parameters of xtb. (The tblite route
-!* of crest, tblite_add_solv, uses the ALPB kernel for GBSA as well.)
+!* ALPB or GBSA with the kernels and parameters of xtb
 !*************************************************************************
     type(xtb_calculator),intent(inout) :: calc
     type(structure_type),intent(in) :: smol
@@ -263,11 +262,6 @@ contains  !> MODULE PROCEDURES START HERE
       return
     end if
     alpb = trim(level%solvmodel) == 'alpb'
-    if (.not.alpb.and.level%id == jobtype%tblite) then
-      allocate (error)
-      error%message = 'GBSA of the tblite level'
-      return
-    end if
     inp%alpb = alpb_input(dat%eps,solvent=dat%solvent,alpb=alpb,kernel=merge(born_kernel%p16,born_kernel%still,alpb))
     inp%cds = cds_input(alpb=alpb,solvent=dat%solvent)
     inp%shift = shift_input(alpb=alpb,solvent=dat%solvent)

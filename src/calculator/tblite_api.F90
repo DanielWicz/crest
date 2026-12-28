@@ -191,7 +191,8 @@ contains  !> MODULE PROCEDURES START HERE
     use tblite_solvation,only:new_solvation,tblite_solvation_type => solvation_type, &
     &                         solvent_data,get_solvent_data,solvation_input,  &
     &                         ddx_input,ddx_solvation_model,alpb_input,alpb_solvation, &
-    &                         cds_input,new_solvation_cds,shift_input,new_solvation_shift
+    &                         cds_input,new_solvation_cds,shift_input,new_solvation_shift, &
+    &                         born_kernel
 #endif
     implicit none
     type(coord),intent(in)  :: mol
@@ -252,6 +253,7 @@ contains  !> MODULE PROCEDURES START HERE
       if (pr) call tblite%ctx%message("tblite> using GBSA/"//solvdum)
       alpb_tmp%dielectric_const = solv_data%eps
       alpb_tmp%alpb=.false.
+      alpb_tmp%kernel=born_kernel%still !> the default is P16, for ALPB
       !alpb_tmp%method=method
       alpb_tmp%solvent=solv_data%solvent
       !alpb_tmp%xtb=.true.
