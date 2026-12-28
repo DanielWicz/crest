@@ -52,5 +52,5 @@ On machines which limit the memory that can be reserved (`vm.overcommit_memory=2
 `OMP_STACKSIZE` times the number of threads; 256M is enough for a few hundred atoms.
 
 Compiled kernels are kept in `~/.cache/gfnff-gpu` and `~/.cache/tblite-gpu`
-(`CREST_GPU_CACHE` and `TBLITE_GPU_CACHE`: a directory, or `off`), so only the first run with
-a molecule of a given size and composition has to compile them.
+(`CREST_GPU_CACHE` and `TBLITE_GPU_CACHE`: a directory, or `off`). For GFN-FF they are compiled
+for every new molecule, for GFN2-xTB and g-xTB once per method and type of GPU.
