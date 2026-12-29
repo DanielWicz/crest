@@ -1087,6 +1087,17 @@ subroutine parseflags(env,arg,nra)
       end select
     end do
   end if
+!>--- a structure on the command line and nothing else that says what to do:
+!>    conformational search as in all versions before 3.1. TOML input has to name its runtype.
+  if (env%crestver == crest_none.and.idum == 0.and.nra > 0) then
+    ctmp = trim(arg(1))
+    inquire (file=ctmp,exist=ex)
+    if (ex.and.ctmp(1:1) .ne. '-') then
+      env%crestver = crest_imtd
+      env%iterativeV2 = .true.
+      write (stdout,'(2x,a)') 'No runtype given: iMTD-GC conformational search (--v3)'
+    end if
+  end if
 
 !=========================================================================================!
 !=========================================================================================!
@@ -3535,6 +3546,11 @@ subroutine parseflags(env,arg,nra)
 !>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>!
 !========================================================================================!
   deallocate (strings,floats,xx)
+
+!>--- crest struc.xyz --mdopt ens.xyz: the structure is not needed, but no mistake either
+  if (nra > 0) then
+    if (.not.processedarg(1)) inquire (file=trim(arg(1)),exist=processedarg(1))
+  end if
 
   call parseflags_cli_summary(nra,arg,processedarg)
 

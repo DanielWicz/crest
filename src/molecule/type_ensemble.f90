@@ -670,8 +670,7 @@ contains  !> MODULE PROCEDURES START HERE
 
   subroutine wrensemble_coord_channel(ich,nall,structures)
 !*****************************************************************
-!* Same output and order as calling %append() for each structure.
-!* Plain xyz structures are formatted with all threads, extended
+!* Same order as calling %append() for each structure. Plain xyz structures are formatted with all threads, extended
 !* xyz ones are left to the extxyz writer.
 !*****************************************************************
     implicit none
@@ -688,7 +687,7 @@ contains  !> MODULE PROCEDURES START HERE
     do k = 1,nall,nblock
 !$omp parallel do default(shared) private(i)
       do i = k,min(nall,k+nblock-1)
-        if (.not.structures(i)%use_extxyz()) text(i-k+1)%s = frametext(structures(i))
+        if (.not.structures(i)%use_extxyz()) call frametext(structures(i),text(i-k+1)%s)
       end do
 !$omp end parallel do
       do i = k,min(nall,k+nblock-1)
@@ -703,13 +702,17 @@ contains  !> MODULE PROCEDURES START HERE
     return
   end subroutine wrensemble_coord_channel
 
-  function frametext(mol) result(s)
+  subroutine frametext(mol,s)
 !*****************************************************************
-!* one plain xyz frame as written by appendcoord
+!* one plain xyz frame. The comment starts with the energy as a bare
+!* number, as in the ensemble files of all versions before 3.1, which
+!* scripts rely on. Not a function:
+!* gfortran keeps the length of such results in a variable which
+!* the threads of a parallel region share
 !*****************************************************************
     implicit none
     type(coord),intent(in) :: mol
-    character(len=:),allocatable :: s
+    character(len=:),allocatable,intent(out) :: s
     character(len=64) :: atmp
     character(len=32) :: btmp
     character(len=12) :: ntmp
@@ -718,13 +721,13 @@ contains  !> MODULE PROCEDURES START HERE
     else
       write (btmp,'(f22.10)') mol%energy
     end if
-    atmp = ' energy= '//adjustl(btmp)
+    atmp = '  '//adjustl(btmp)
     write (ntmp,'(i0)') mol%nat
     s = trim(atmp)
     if (allocated(mol%comment)) s = s//' '//trim(mol%comment)
     s = '  '//trim(ntmp)//new_line('a')//trim(s)
     if (mol%nat > 0) s = s//new_line('a')//xyztext(mol%nat,mol%at,mol%xyz*bohr)
-  end function frametext
+  end subroutine frametext
 
 ! ──────────────────────────────────────────────────────────────────────────────
 !  FAST READING OF ENSEMBLE FILES

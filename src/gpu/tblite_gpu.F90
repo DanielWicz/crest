@@ -37,7 +37,6 @@ module crest_tbgpu
   use mctc_io,only:structure_type,new
   use tblite_gpu,only:gpu_system
   use tblite_container,only:container_type
-  use tblite_disp_d4,only:d4_dispersion
   use tblite_solvation,only:solvation_type,solvation_input,alpb_input,cds_input,shift_input, &
   &                         new_solvation,new_solvation_cds,new_solvation_shift,solvent_data,get_solvent_data,born_kernel
   use tblite_xtb_calculator,only:xtb_calculator
@@ -189,12 +188,6 @@ contains  !> MODULE PROCEDURES START HERE
         if (method_of(level) == 2) then
           etemp = level%etemp
           calc%max_iter = level%maxscc
-        else
-          select type (disp => calc%dispersion)
-          type is (d4_dispersion)
-            disp%cutoff%disp2 = 72.0_wp !> as in xtb
-            disp%cutoff%disp3 = 40.0_wp
-          end select
         end if
         call add_solvation(calc,smol,level,error)
       end if

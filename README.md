@@ -34,13 +34,10 @@ The CREST documentation with installation instructions and application examples 
 ## What's new in version 3.1
 
 The complete(ish) list of changes is given in the [release notes](https://crest-lab.github.io/crest-docs/page/releases/release_current.html).
-Two changes affect existing workflows:
+Two changes of version 3.1 would affect existing workflows and are optional in this fork:
 
-- A runtype has to be requested explicitly. `crest struc.xyz` alone no longer starts a conformer search; use, e.g.,
-  ```bash
-  crest struc.xyz --imtdgc --gfn2
-  ```
-- Ensembles, optimized structures and trajectories are written in the extended XYZ format. Plain XYZ output can be restored with `--noextxyz`, or globally with `export CREST_EXTXYZ=0` (see the [documentation](https://crest-lab.github.io/crest-docs/page/documentation/coords.html)).
+- `crest struc.xyz` without a runtype still starts an iMTD-GC conformer search (`--v3`, `--imtdgc`), as before 3.1.
+- Ensembles, optimized structures and trajectories are written as plain XYZ files, with the energy alone in the comment line of `crest_conformers.xyz` and `crest_best.xyz`. The extended XYZ format of version 3.1 is written with `--extxyz`, or globally with `export CREST_EXTXYZ=1` (see the [documentation](https://crest-lab.github.io/crest-docs/page/documentation/coords.html)). Reading works for both.
 
 ## Installation quick guide
 

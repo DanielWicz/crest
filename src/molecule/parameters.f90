@@ -35,7 +35,7 @@ module molecule_parameters
   character(len=32),public :: extxyz_units_global = 'hartree'
 !>--- global switch for the extended comment line of written xyz files
 !>    (-extxyz/-noextxyz, TOML key extxyz), see the use_extxyz function of coord
-  logical,public :: extxyz_write_global = .true.
+  logical,public :: extxyz_write_global = .false.
 
 !>-- filetypes as integers
   type ,private:: enum_coordtype

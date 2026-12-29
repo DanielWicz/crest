@@ -2521,7 +2521,11 @@ subroutine cregen_file_wr(env,fname,structures)
     !if (env%trackorigin) then
     !write (newcomment,'(a,f10.8,1x,a)') 'population=',p(ii),trim(origin(ii))
     !else
-    write (newcomment,'(a,f10.8)') 'population=',p(ii)
+    if (structures(ii)%use_extxyz()) then
+      write (newcomment,'(a,f10.8)') 'population=',p(ii)
+    else
+      write (newcomment,'(f12.8,a)') p(ii),' !'
+    end if
     !end if
     structures(ii)%comment = trim(newcomment)
   end do
@@ -2567,13 +2571,16 @@ subroutine cregen_conffile(env,cname,structures,ng,degen)
   if (env%enso) then
     open (newunit=ichenso,file='enso.tags')
   end if
-  call structures(1)%write('crest_best.xyz')
+  call unlink_file('crest_best.xyz')
+  open (newunit=ich,file='crest_best.xyz')
+  call append_conformer(ich,structures(1))
+  close (ich)
   call unlink_file(cname)
   open (newunit=ich,file=trim(cname))
   do ii = 1,ng
     k = degen(2,ii)
     if (k <= 0.or.k > nall) cycle
-    call structures(k)%append(ich)
+    call append_conformer(ich,structures(k))
     if (env%enso) write (ichenso,'(2x,f18.8)') er(k)
   end do
   close (ich)
@@ -2593,6 +2600,20 @@ subroutine cregen_conffile(env,cname,structures,ng,degen)
   close (ich3)
 
   return
+contains
+  subroutine append_conformer(io,mol)
+    !> in plain xyz files the comment line of a conformer is just its energy,
+    !> which is what scripts reading crest_conformers.xyz have always found there
+    integer,intent(in) :: io
+    type(coord),intent(inout) :: mol
+    character(len=20) :: energy
+    if (mol%use_extxyz()) then
+      call mol%append(io)
+    else
+      write (energy,'(2x,f18.8)') mol%energy
+      call wrxyz(io,mol%nat,mol%at,mol%xyz*bohr,energy)
+    end if
+  end subroutine append_conformer
 end subroutine cregen_conffile
 
 !=========================================================================================!

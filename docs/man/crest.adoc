@@ -97,8 +97,8 @@ For *--alkylize* additionally cite:
 
 *--imtdgc*, *--v3*, *--v2i*::
   iMTD-GC iterative conformational search.
-  There is no default runtype; one must be given explicitly. The search-mode
-  flags *-quick*, *-squick*, *-mquick* and *-NCI* imply iMTD-GC.
+  This is also what is done for a structure file without any runtype (in crest
+  of crest-lab, version 3.1, a runtype has to be given explicitly).
 
 *--v4*::
   iMTD-sMTD conformational search, with static metadynamics instead of the
@@ -416,7 +416,7 @@ The following flags apply constraints to *all* calculations made by CREST.
   Write ensembles, optimized structures and trajectories in extended XYZ
   format, or with the plain XYZ comment line (energy only).
   Periodic structures are always written in extended format.
-  [_default_: *-extxyz*, or as preset by the environment variable *CREST_EXTXYZ*]
+  [_default_: *-noextxyz*, or as preset by the environment variable *CREST_EXTXYZ*]
 
 *-osdf*::
   Write the output ensemble in SDF format in addition to XYZ.
