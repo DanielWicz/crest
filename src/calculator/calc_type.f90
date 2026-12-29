@@ -250,6 +250,7 @@ module calc_type
 
 !>--- optimization settings
     logical  :: optnewinit = .false.  !> ensure fresh calc/param setup at beginning of opt
+    logical  :: intermediate = .false. !> the optimised structures will be optimised again (multilevel optimisations)
     logical  :: anopt = .false.  !> allow collecting structures that ran into maxcycle?
     integer  :: optlev = 0
     integer  :: micro_opt = 20

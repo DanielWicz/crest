@@ -138,6 +138,7 @@ subroutine crossing(nat,nall,at,xyz,er,ewin,rthr,cthr,maxgen)
   use strucrd
   use miscdata, only: rcov
   use crest_cn_module
+  use crest_gpu,only:rmsd_pairs
   use,intrinsic :: ieee_arithmetic,only:ieee_is_finite
   implicit none
   !> INPUT
@@ -167,6 +168,12 @@ subroutine crossing(nat,nall,at,xyz,er,ewin,rthr,cthr,maxgen)
   integer :: dumpio
   logical :: fail,rmsdcheck,stop_crossing,huge_number
   integer :: sdselect !> this is a function
+  !> batches
+  integer,parameter :: nbatch = 4096,npairmax = 4000000
+  integer :: l,nb1,nold,npair,nhit
+  real(wp),allocatable :: cand(:,:,:),crms(:),xyzrms(:,:,:),r1(:)
+  real(sp),allocatable :: r2(:)
+  integer,allocatable :: cstat(:),cij(:,:),slot(:),occupant(:),pairs(:,:),hits(:,:)
 
   pr = .true.
   rmsdcheck = .true.
@@ -225,24 +232,39 @@ subroutine crossing(nat,nall,at,xyz,er,ewin,rthr,cthr,maxgen)
   allocate (xyzgen(3,nat,maxgen2),rms(maxgen2),source=0.0_wp)
   
 
-!$OMP PARALLEL PRIVATE(i,j,k,m, zdum,cdum, rval,rval2, fail) &
-!$OMP PRIVATE(Udum,xdum,ydum,gdum) &
-!$OMP SHARED(erel,ewin,nat,at,zref,zmat,na,nb,nc,cnref ) &
-!$OMP SHARED(cthr,rthrbohr,rthrbohr100,rms,xyzgen,maxgen,maxgen2) &
-!$OMP SHARED(ncount,nmaxref,ncheck,ncheckstep) &
-!$OMP SHARED(ierr,rcount,ident,rmsdavg,ntaken,rmsdcheck,stop_crossing,huge_number )
-!$OMP DO
-  do i = 1,nall
-    if (erel(i) > ewin) cycle
-    do j = 1,i-1
-      if(stop_crossing) cycle !> since we must not jump out of an OMP loop, use this workaround
+  !>--- Candidates are generated in batches with all threads. The comparison with the
+  !>    structures taken so far needs many RMSDs, which are calculated together (on the GPU if
+  !>    there is one). The decisions are made in the order of the pairs (i,j), so
+  !>    the result does not depend on the number of threads.
+  allocate (cand(3,nat,nbatch),crms(nbatch),cstat(nbatch),cij(2,nbatch),slot(nbatch))
+  allocate (occupant(maxgen2),source=0)
+  allocate (xyzrms(3,nat,maxgen2+nbatch),pairs(2,npairmax),r2(npairmax))
+  i = 1
+  j = 0
+  batches: do
+    !>-- the next pairs
+    nb1 = 0
+    do while (nb1 < nbatch.and.i <= nall)
+      j = j+1
+      if (j >= i.or.erel(i) > ewin) then
+        i = i+1
+        j = 0
+        cycle
+      end if
       if (erel(j) > ewin) cycle
-      ncount = ncount+1.0_wp
+      nb1 = nb1+1
+      cij(:,nb1) = [i,j]
+    end do
+    if (nb1 < 1) exit batches
+
+    !$omp parallel do default(shared) private(l,m,k,zdum,cdum,fail,rval,Udum,xdum,ydum,gdum) schedule(static)
+    do l = 1,nb1
+      cstat(l) = 1
       !>-- new structure generation
       do m = 1,nat
         !>-- new internal coords
         do k = 1,3
-          zdum(k,m) = real(zref(k,m)+zmat(k,m,j)-zmat(k,m,i),wp)
+          zdum(k,m) = real(zref(k,m)+zmat(k,m,cij(2,l))-zmat(k,m,cij(1,l)),wp)
         end do
         !>-- prevent linear bends
         if (pi-zdum(2,m) .lt. 0.001_wp) zdum(2,m) = pi-0.005_wp
@@ -255,94 +277,100 @@ subroutine crossing(nat,nall,at,xyz,er,ewin,rthr,cthr,maxgen)
       !>    the CN clash test below and rmsd() cannot handle it, so discard such a
       !>    structure here, counted like any other failed one.
       if (.not.fail) fail = .not.all(ieee_is_finite(cdum))
-      !>--- checks
-      if (fail) then
-        !$omp atomic
-        ierr = ierr+1
-        cycle
-      end if
+      if (fail) cycle
       call cn_ycoord2(nat,rcov,at,cdum,cnref,100.d0,cthr,fail) !> CN clashes
-      if (fail) then
-        !$omp atomic
-        ierr = ierr+1
-        cycle
-      end if
+      if (fail) cycle
       call rmsd(nat,cdum,xyzref,0,Udum,xdum,ydum,rval,.false.,gdum)
-      !call poor_mans_rmsd(nat,xyzref,cdum,rval)
-      if (rval <= rthrbohr) then
-        !$omp atomic
+      if (rval <= rthrbohr) cycle
+      cand(:,:,l) = cdum
+      crms(l) = rval
+      cstat(l) = 0
+    end do
+    !$omp end parallel do
+
+    !>-- Which candidates are the same as a structure taken before this batch, or as an
+    !>   earlier candidate? Only those with a similar rmsd to the reference are compared
+    occupant(:) = 0
+    slot(:) = 0
+    nhit = 0
+    nold = ntaken
+    npair = 0
+    xyzrms(:,:,1:nold) = xyzgen(:,:,1:nold)
+    xyzrms(:,:,nold+1:nold+nb1) = cand(:,:,1:nb1)
+    if (.not.allocated(hits)) allocate (hits(2,nbatch))
+    if (.not.allocated(r1)) allocate (r1(maxgen2))
+    r1(1:nold) = rms(1:nold)
+    do l = 1,nb1
+      if (cstat(l) /= 0) cycle
+      do m = 1,nold
+        if (abs(r1(m)-crms(l)) < rthrbohr100) call add_pair(l,m)
+      end do
+      do m = 1,l-1
+        if (cstat(m) /= 0) cycle
+        if (abs(crms(m)-crms(l)) < rthrbohr100) call add_pair(l,nold+m)
+      end do
+    end do
+    call evaluate_pairs()
+
+    !>-- decisions
+    k = 1
+    do l = 1,nb1
+      if (stop_crossing) exit
+      ncount = ncount+1.0_wp
+      if (cstat(l) /= 0) then
         ierr = ierr+1
-        cycle
       else
-        !$omp atomic
+        rval = crms(l)
         rcount = rcount+1
-        !$omp atomic
         rmsdavg = rmsdavg+rval
-      end if
-      !$omp critical
-      if (ntaken < 1) then
-        ntaken = ntaken+1
-        xyzgen(:,:,ntaken) = cdum
-        rms(ntaken) = rval
-      else
         !> check if we have the generated structure already
         fail = .false.
-        do m = 1,ntaken
-          !> check only those with a similar rmsd to the reference
-          if (abs(rms(m)-rval) < rthrbohr100 ) then
-            if (rmsdcheck) then !> variant 1: Cartesian RMSDs
-              call rmsd(nat,cdum,xyzgen(:,:,m),0,Udum,xdum,ydum,rval2,.false.,gdum)
-              if (rval2 < rthrbohr) then
-                ident = ident+1
-                fail = .true.
-                exit
-              end if
-            else !> variant 2: crude approximation, discard it
-              ident = ident+1
-              fail = .true.
-              exit
+        do while (k <= nhit)
+          if (hits(1,k) > l) exit
+          if (hits(1,k) == l.and..not.fail) then
+            m = hits(2,k)
+            if (m <= nold) then
+              fail = occupant(m) == 0  !> still there?
+            else
+              fail = slot(m-nold) > 0
             end if
           end if
+          k = k+1
         end do
         if (fail) then
-          continue
+          ident = ident+1
+        else if (ntaken < maxgen2) then
+          ntaken = ntaken+1
+          call take(ntaken)
+        else if (huge_number) then
+          stop_crossing = .true.
         else
-          if (ntaken < maxgen2) then
-            ntaken = ntaken+1
-            xyzgen(:,:,ntaken) = cdum
-            rms(ntaken) = rval
-          elseif(huge_number) then
-            stop_crossing = .true.
-          else
-            k = sdselect(ntaken,rms,rval)
-            if (k > 0) then
-              xyzgen(:,:,k) = cdum
-              rms(k) = rval
-            end if
+          m = sdselect(ntaken,rms,rval)
+          if (m > 0) then
+            if (occupant(m) > 0) slot(occupant(m)) = 0
+            call take(m)
           end if
         end if
       end if
-      !$omp end critical
+      !>-- checkpoint printout
+      if (.not.pr.or.stop_crossing) cycle
+      if (huge_number) then
+        rval2 = float(ntaken)/float(maxgen2)
+      else
+        rval2 = ncount/nmaxref
+      end if
+      if (rval2 >= ncheck.and.ncheck <= 1.0_wp) then
+        if (ncheck >= 1.0_wp) then
+          ncheck = 2.0_wp
+        else
+          ncheck = min(ncheck+ncheckstep,1.0_wp)
+        end if
+        write (stdout,'(f6.1," % done")') rval2*100.0_wp
+      end if
     end do
-    !>-- checkpoint printout
-    !$omp critical
-    if(huge_number)then
-    if (pr .and.((float(ntaken)/float(maxgen2)) >= ncheck).and. .not.stop_crossing) then
-      ncheck = ncheck+ncheckstep
-      if (ncheck > 1.0_wp) ncheck = 1.0_wp
-      write (stdout,'(f6.1," % done")') (float(ntaken)/float(maxgen2))*100.0_wp
-    end if
-    else
-    if (pr .and.((ncount/nmaxref) >= ncheck)) then
-      ncheck = ncheck+ncheckstep
-      if (ncheck > 1.0_wp) ncheck = 1.0_wp
-      write (stdout,'(f6.1," % done")') (ncount/nmaxref)*100.0_wp
-    end if
-    endif
-    !$omp end critical
-  end do
-!$OMP END DO
-!$OMP END PARALLEL
+    if (stop_crossing) exit batches
+  end do batches
+  deallocate (cand,crms,cstat,cij,slot,occupant,xyzrms,pairs,r2,hits,r1)
   if(pr.and.(ntaken > 0)) write (stdout,'(" finished.")')
   rmsdavg = rmsdavg/float(rcount)
 
@@ -402,6 +430,40 @@ subroutine crossing(nat,nall,at,xyz,er,ewin,rthr,cthr,maxgen)
   if (allocated(cdum)) deallocate (cdum)
   if (allocated(xyzgen)) deallocate (xyzgen)
 
+contains
+  subroutine take(m)
+!> candidate l becomes structure m
+    integer,intent(in) :: m
+    xyzgen(:,:,m) = cand(:,:,l)
+    rms(m) = crms(l)
+    slot(l) = m
+    occupant(m) = l
+  end subroutine take
+
+  subroutine add_pair(a,b)
+    integer,intent(in) :: a,b
+    if (npair == npairmax) call evaluate_pairs()
+    npair = npair+1
+    pairs(:,npair) = [nold+a,b]
+  end subroutine add_pair
+
+  subroutine evaluate_pairs()
+!> keep the pairs which are the same structure, ordered by candidate
+    integer :: q
+    integer,allocatable :: tmp(:,:)
+    call rmsd_pairs(nat,nold+nb1,xyzrms,npair,pairs,r2)
+    do q = 1,npair
+      if (.not.r2(q) < real(rthrbohr,sp)) cycle
+      if (nhit == size(hits,2)) then
+        allocate (tmp(2,2*nhit))
+        tmp(:,1:nhit) = hits
+        call move_alloc(tmp,hits)
+      end if
+      nhit = nhit+1
+      hits(:,nhit) = [pairs(1,q)-nold,pairs(2,q)]
+    end do
+    npair = 0
+  end subroutine evaluate_pairs
 end subroutine crossing
 
 !========================================================================================!
@@ -415,24 +477,18 @@ end subroutine crossing
     integer,intent(in)  :: n
     real(wp),intent(in) :: rms(n)
     real(wp),intent(in) :: rval
-    real(wp) :: avg,sdref,sdtmp
-    integer :: i,j
+    real(wp) :: avg,best,change
+    integer :: i
 
+    !> With d the sum of squares about the average a, replacing r by v changes d by
+    !> (v-a)**2-(r-a)**2-(v-r)**2/n: the largest change is found in one pass
     pos = 0
-    avg = sum(rms)
-    avg = avg/float(n)
-    sdref = sum((rms(:)-avg)**2)
-    sdref = sqrt(sdref/float(n))
-
+    avg = sum(rms)/n
+    best = 0.0_wp
     do i = 1,n
-      avg = sum(rms)-rms(i)+rval
-      avg = avg/float(n)
-      sdtmp = sum((rms(:)-avg)**2)
-      sdtmp = sdtmp-(rms(i)-avg)**2
-      sdtmp = sdtmp+(rval-avg)**2
-      sdtmp = sqrt(sdtmp/float(n))
-      if (sdtmp > sdref) then
-        sdref = sdtmp
+      change = (rval-avg)**2-(rms(i)-avg)**2-(rval-rms(i))**2/n
+      if (change > best) then
+        best = change
         pos = i
       end if
     end do

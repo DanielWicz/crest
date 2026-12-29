@@ -365,22 +365,25 @@ contains  !> MODULE PROCEDURES START HERE
     bond = 0.0d0
     cn = 0.0d0
     do i = 1,nat
-      xn = 0.0d0
       rcovi = rcovin(iz(i))
-      do iat = 1,nat
-        if (iat .ne. i) then
-          r2 = cn_help_rdist(nat,xyz,iat,i)
-          if (r2 .gt. cn_thr) cycle
-          r = sqrt(r2)
-          rcovj = rcovin(iz(iat))
+      do iat = 1,i-1
+        r2 = cn_help_rdist(nat,xyz,iat,i)
+        if (r2 .gt. cn_thr) cycle
+        r = sqrt(r2)
+        rcovj = rcovin(iz(iat))
 !> covalent distance in Bohr
-          rco = (rcovi+rcovj)
-          rr = rco/r
+        rco = (rcovi+rcovj)
+        rr = rco/r
 !> counting function exponential has a better long-range behavior than MHGs inverse damping
-          damp = 1.d0/(1.d0+exp(-k1*(rr-1.0d0)))
-          bond(iat,i) = damp
-          xn = xn+damp
-        end if
+        damp = 1.d0/(1.d0+exp(-k1*(rr-1.0d0)))
+        bond(iat,i) = damp
+        bond(i,iat) = damp
+      end do
+    end do
+    do i = 1,nat
+      xn = 0.0d0
+      do iat = 1,nat
+        xn = xn+bond(iat,i)
       end do
       cn(i) = xn
     end do

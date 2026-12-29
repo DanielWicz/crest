@@ -15,6 +15,8 @@ int gffcu_engrad1(int id, const double *xyz, double *e, double *g, double *q) {
   (void)id; (void)xyz; (void)e; (void)g; (void)q; return 1; }
 int gffcu_rmsd(int n, int nall, const double *xyz, const int *first, int mirror, float *out) {
   (void)n; (void)nall; (void)xyz; (void)first; (void)mirror; (void)out; return 1; }
+int gffcu_rmsd_pairs(int n, int nall, const double *xyz, long long np, const int *pairs, float *out) {
+  (void)n; (void)nall; (void)xyz; (void)np; (void)pairs; (void)out; return 1; }
 void gffcu_prepare(int kernels) { (void)kernels; }
 void gffcu_client(int id, int delta) { (void)id; (void)delta; }
 int gffcu_optimize(int id, int nconf, double *xyz, double *e, double *gnorm, int *iter, int *state,

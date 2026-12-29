@@ -476,8 +476,11 @@ subroutine crest_multilevel_oloop(env,ensnam,multilevel_in,refine_here)
        call new_ompautoset(env,'auto',nall,T,Tn)
      !>--- set optimization parameters
        call set_multilevel_options(env,i,.true.)
-     !>--- run parallel optimizations
+     !>--- run parallel optimizations. All but the last one of the algorithm are preliminary
+       !>    (the entropy mode may stop without a last one)
+       env%calc%intermediate = .not.(rhere .and. (i == ilast)) .and. .not.env%entropic
        call crest_oloop(env,nat,nall,at,xyz,eread,dump)
+       env%calc%intermediate = .false.
        deallocate(eread,at,xyz)
      !>--- rename ensemble and sort
        call checkname_xyz(crefile,inpnam,outnam)

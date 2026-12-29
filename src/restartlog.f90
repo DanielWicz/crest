@@ -21,6 +21,7 @@
 
 module crest_restartlog
   use crest_parameters
+  use strucrd,only:unlink_file
   use crest_data
   use miscdata, only: PSE
   use iomod, only: command
@@ -208,6 +209,7 @@ contains !> MODULE PROCEDURES START HERE
     !> DO NOT OVERWRITE IF WE HAVEN'T REACHED THE PREVIOUS RESTART ENTRY POINT
     if( restart_tracker < restart_goal) return
 
+    call unlink_file('crest.restart')
     open (newunit=ich,file='crest.restart',status='replace',form='unformatted')
 
     write (ich) restart_tracker
@@ -252,8 +254,10 @@ contains !> MODULE PROCEDURES START HERE
 !* dump last saved ensemble as binary data
 !******************************************
     implicit none
-    integer, intent(in) :: ich
-    integer :: nat,nall,i,j,k,l
+    integer, intent(inout) :: ich
+    integer :: nat,nall,i,j,k,och
+    character(len=1024) :: fname
+    integer(int32),allocatable :: rec(:,:)
     write(ich) last_file
     nat = last_nat
     write(ich) nat
@@ -263,12 +267,24 @@ contains !> MODULE PROCEDURES START HERE
     do k=1,nat
       write(ich) last_at(k)
     enddo
+    !> The same records as from "write(ich) last_comments(i)" and "write(ich) last_xyz(1:3,j,i)",
+    !> but written together: there may be millions
+    inquire (unit=ich,name=fname)
+    close (ich)
+    open (newunit=och,file=trim(fname),access='stream',form='unformatted',status='old',position='append')
+    k = len(last_comments)
+    allocate (rec(8,nat))
+    rec(1,:) = 24
+    rec(8,:) = 24
     do i=1,nall
-      write(ich) last_comments(i)
       do j=1,nat
-        write(ich) last_xyz(1:3,j,i)
+        rec(2:7,j) = transfer(last_xyz(1:3,j,i),rec(2:7,j))
       enddo
+      write(och) int(k,int32),last_comments(i),int(k,int32),rec
     enddo
+    close (och)
+    open (newunit=och,file=trim(fname),form='unformatted',status='old',position='append')
+    ich = och
     endif
   end subroutine dump_last_ensemble
 

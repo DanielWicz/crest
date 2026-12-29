@@ -297,25 +297,27 @@ contains !> MODULE PROCEDURES START HERE
     integer :: io
     character(len=*) :: from
     character(len=*) :: to
-    character(len=1024) :: str
-    open (newunit=ich,file=to)
-    open (newunit=och,file=from)
-    do
-      read (ich,*,iostat=io)
-      if (io < 0) then
-        backspace (ich)
-        exit
-      end if
-    end do
-    do
-      read (och,'(a)',iostat=io) str
-      if (io < 0) then
-        exit
-      else
-        write (ich,'(a)') trim(str)
-      end if
-    end do
+    character(len=:),allocatable :: str
+    integer(selected_int_kind(18)) :: length
+    character(len=1) :: last
+    inquire (file=from,exist=ex)
+    if (.not.ex) return
+    open (newunit=och,file=from,access='stream',form='unformatted',status='old',action='read')
+    inquire (unit=och,size=length)
+    allocate (character(len=length) :: str)
+    read (och,iostat=io) str
     close (och)
+    if (io /= 0) return
+    open (newunit=ich,file=to,access='stream',form='unformatted',position='append')
+    inquire (unit=ich,size=length)
+    if (length > 0) then
+      read (ich,pos=length) last
+      if (last /= new_line('a')) write (ich) new_line('a')
+    end if
+    write (ich) str
+    if (len(str) > 0) then
+      if (str(len(str):len(str)) /= new_line('a')) write (ich) new_line('a')
+    end if
     close (ich)
   end subroutine appendto
 

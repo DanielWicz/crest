@@ -322,6 +322,8 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   logical :: nested,done
   integer,allocatable :: gpustate(:)
   real(wp),allocatable :: gpugrad(:,:,:),gpulevel(:,:),gpunorm(:)
+  logical :: gpudone
+  character(len=80),allocatable :: comments(:)
 
 !>--- decide wether to skip this call
   if (trackrestart(env)) then
@@ -387,6 +389,8 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   pr = .false. !> stdout printout
   wr = .false. !> write crestopt.log
   if (dump) then
+    call unlink_file(ensemblefile)
+    call unlink_file(ensembleelog)
     open (newunit=ich,file=ensemblefile)
     open (newunit=ich2,file=ensembleelog)
   end if
@@ -409,12 +413,31 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   k = 0  !> counter of total optimization (fail+success)
   z = 0  !> counter to perform optimization in right order (1...nall)
   grads(:,:,:) = 0.0_wp
+!>--- preliminary optimisation, finished on the GPU: only the output is left
+  gpudone = .false.
+  if (allocated(gpunorm)) gpudone = all(gpustate(:) == 2)
+  if (gpudone) then
+    if (dump) then
+      allocate (comments(nall))
+      do i = 1,nall
+        write (comments(i),'(1x,"Etot=",f16.10,1x,"g norm=",f12.8)') eread(i),gpunorm(i)
+        call calc_eprint(calculations(1),eread(i),[eread(i)],gpunorm(i),ich2)
+      end do
+      call append_ensemble(ich,nat,nall,at,xyz,comments)
+      deallocate (comments)
+    end if
+    c = nall
+    do k = 1,nall
+      call crest_oloop_pr_progress(env,nall,k)
+    end do
+    k = nall
+  end if
 !>--- loop over ensemble
-  !$omp parallel &
+  !$omp parallel if (.not.gpudone) &
   !$omp shared(env,calculations,nat,nall,at,xyz,eread,grads,c,k,z,pr,wr,dump) &
   !$omp shared(ich,ich2,mols,molsnew, nested,Tn,gpustate,gpugrad,gpulevel)
   !$omp single
-  do i = 1,nall
+  do i = 1,merge(0,nall,gpudone)
 
     call initsignal()
     vz = i
@@ -759,6 +782,7 @@ contains
     character(len=:),allocatable :: atmp
     character(len=:),allocatable :: content
     integer(int64) :: length
+    call unlink_file('crest_dynamics.trj')
     open (newunit=ich,file='crest_dynamics.trj',access='stream',form='unformatted',status='replace')
     do i = 1,n
       atmp = mddats(i)%trajectoryfile
@@ -1093,6 +1117,7 @@ contains
     character(len=:),allocatable :: atmp
     character(len=:),allocatable :: content
     integer(int64) :: length
+    call unlink_file('crest_dynamics.trj')
     open (newunit=ich,file='crest_dynamics.trj',access='stream',form='unformatted',status='replace')
     do i = 1,n
       atmp = mddats(i)%trajectoryfile

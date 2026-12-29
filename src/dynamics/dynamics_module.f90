@@ -710,6 +710,7 @@ contains  !> MODULE PROCEDURES START HERE
       else
         write (tmp,'(a,i0,a)') 'crest_',dats(i)%md_index,'.trj'
       end if
+      call unlink_file(tmp)
       open (newunit=batch%trj(i),file=trim(tmp))
     end do
 !>--- and go
@@ -943,6 +944,7 @@ contains  !> MODULE PROCEDURES START HERE
     else
       atmp = dat%restartfile
     end if
+    call unlink_file(atmp)
     open (newunit=ich,file=trim(atmp)) !dat%restartfile)
     write (ich,*) realtime_fs
     do i = 1,mol%nat

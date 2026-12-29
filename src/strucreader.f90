@@ -58,6 +58,13 @@ module strucrd
   integer,parameter :: sdfV2000 = 31
   integer,parameter :: sdfV3000 = 32
   integer,parameter :: pdbfile = 4  !currently unused
+!>-- the ensemble file seen last by rdensembleparam
+  type :: readbuffer
+    character(len=:),allocatable :: name,buf
+    integer(int64),allocatable :: first(:)
+    real(wp),allocatable :: xyz(:,:,:)
+  end type readbuffer
+  type(readbuffer),save :: lastread
   ! [...]
 
 !>--- private utility subroutines
@@ -107,6 +114,8 @@ module strucrd
     module procedure wrsdf_channel
   end interface wrsdf
 
+  public :: append_ensemble
+  public :: unlink_file
   public :: xyz2coord
   public :: coord2xyz
 
@@ -637,6 +646,7 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: i,j,k,ich,io
     logical :: ex
 
+    call unlink_file(fname)
     open (newunit=ich,file=fname,status='replace')
     do i = 1,nall
       call wrxyz(ich,nat,at,xyz(:,:,i))
@@ -661,25 +671,23 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: i,j,k,ich,io
     logical :: ex
     integer,parameter :: nblock = 256
-    character(len=64),allocatable :: lines(:,:)
+    character(len=20),allocatable :: head(:)
+    character(len=:),allocatable :: text(:)
 
+    call unlink_file(fname)
     open (newunit=ich,file=fname,status='replace')
     !> format in blocks of structures with all threads
-    allocate (lines(nat+2,min(nall,nblock)))
+    allocate (head(min(nall,nblock)))
+    allocate (character(len=65*nat-1) :: text(min(nall,nblock)))
     do k = 1,nall,nblock
-!$omp parallel do default(shared) private(i,j)
+!$omp parallel do default(shared) private(i)
       do i = k,min(nall,k+nblock-1)
-        write (lines(1,i-k+1),'(2x,i0)') nat
-        write (lines(2,i-k+1),'(2x,f18.8)') er(i)
-        do j = 1,nat
-          lines(j+2,i-k+1) = xyzline(at(j),xyz(:,j,i))
-        end do
+        write (head(i-k+1),'(2x,f18.8)') er(i)
+        text(i-k+1) = xyztext(nat,at,xyz(:,:,i))
       end do
 !$omp end parallel do
       do i = k,min(nall,k+nblock-1)
-        do j = 1,nat+2
-          write (ich,'(a)') trim(lines(j,i-k+1))
-        end do
+        write (ich,'(2x,i0,a,a,a,a)') nat,new_line('a'),trim(head(i-k+1)),new_line('a'),text(i-k+1)
       end do
     end do
     close (ich)
@@ -704,6 +712,7 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: i,j,k,ich,io
     logical :: ex
 
+    call unlink_file(fname)
     open (newunit=ich,file=fname,status='replace')
     do i = 1,nall
       write (line,'(2x,f18.8,2x,a)') er(i),trim(comments(i))
@@ -732,6 +741,7 @@ contains  !> MODULE PROCEDURES START HERE
     integer,intent(in) :: nall
     type(coord) :: structures(nall)
     integer :: ich,i
+    call unlink_file(fname)
     open (newunit=ich,file=fname,status='replace')
     do i = 1,nall
       call structures(i)%append(ich)
@@ -1741,9 +1751,7 @@ contains  !> MODULE PROCEDURES START HERE
     else
       write (ch,*)
     end if
-    do j = 1,nat
-      write (ch,'(a)') xyzline(at(j),xyz(:,j))
-    end do
+    if (nat > 0) write (ch,'(a)') xyztext(nat,at,xyz)
     return
   end subroutine wrxyz_channel
 
@@ -1771,9 +1779,7 @@ contains  !> MODULE PROCEDURES START HERE
     logical :: ex
     write (ch,'(2x,i0)') nat
     write (ch,'(2x,f18.8)') er
-    do j = 1,nat
-      write (ch,'(a)') xyzline(at(j),xyz(:,j))
-    end do
+    if (nat > 0) write (ch,'(a)') xyztext(nat,at,xyz)
     return
   end subroutine wrxyz_channel_energy
 
@@ -2022,6 +2028,49 @@ contains  !> MODULE PROCEDURES START HERE
     return
   end subroutine appendcoord
 
+  subroutine unlink_file(fname)
+!***************************************************************
+!* Delete a file which is about to be written again. Some file
+!* systems (XFS) flush a file which has been truncated to the disk
+!* when it is closed, 20 times slower than writing a new one.
+!***************************************************************
+    implicit none
+    character(len=*),intent(in) :: fname
+    integer(c_int) :: rc
+    interface
+      function c_unlink(path) bind(C,name='unlink') result(rc)
+        import :: c_char,c_int
+        character(kind=c_char),intent(in) :: path(*)
+        integer(c_int) :: rc
+      end function c_unlink
+    end interface
+    rc = c_unlink(trim(fname)//c_null_char)
+  end subroutine unlink_file
+
+  subroutine append_ensemble(io,nat,nall,at,xyz,comments)
+!***************************************************************
+!* appendcoord for many structures (Bohr) with comment lines
+!***************************************************************
+    implicit none
+    integer,intent(in) :: io,nat,nall,at(nat)
+    real(wp),intent(in) :: xyz(3,nat,nall)
+    character(len=*),intent(in) :: comments(nall)
+    integer,parameter :: nblock = 256
+    character(len=:),allocatable :: text(:)
+    integer :: i,k
+    allocate (character(len=65*nat-1) :: text(min(nall,nblock)))
+    do k = 1,nall,nblock
+!$omp parallel do default(shared) private(i)
+      do i = k,min(nall,k+nblock-1)
+        text(i-k+1) = xyztext(nat,at,xyz(:,:,i)*bohr)
+      end do
+!$omp end parallel do
+      do i = k,min(nall,k+nblock-1)
+        write (io,'(2x,i0,a,a,a,a)') nat,new_line('a'),trim(comments(i)),new_line('a'),text(i-k+1)
+      end do
+    end do
+  end subroutine append_ensemble
+
   subroutine appendlog(self,io,energy,gnorm)
     implicit none
     class(coord) :: self
@@ -2065,6 +2114,8 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp) :: x(3)
     integer(int64),allocatable :: first(:)
     logical,allocatable :: coordinates(:)
+    integer,allocatable :: first1(:)
+    real(wp),allocatable :: xyz(:,:,:)
     integer :: nl,l,n,natref,nbad
     ok = .false.
     nat = 0
@@ -2074,6 +2125,7 @@ contains  !> MODULE PROCEDURES START HERE
     call slurp(fname,buf,first,nl)
     if (nl < 1) return
     allocate (coordinates(nl),source=.false.)
+    allocate (first1(nl),source=0)
     l = 1
     do while (l <= nl)
       n = headline(buf(first(l):first(l+1)-2))
@@ -2083,17 +2135,43 @@ contains  !> MODULE PROCEDURES START HERE
       coordinates(l+2:l+1+n) = .true.
       nat = max(nat,n)
       nall = nall+1
+      first1(l+2:l+1+n) = l
       l = l+2+n
     end do
     nbad = 0
-!$omp parallel do default(shared) private(l,sym,x) reduction(+:nbad)
+    if (conform) allocate (xyz(3,nat,nall))
+!$omp parallel do default(shared) private(l,sym,x,n) reduction(+:nbad)
     do l = 1,nl
       if (.not.coordinates(l)) cycle
       if (.not.quickline(buf(first(l):first(l+1)-2),sym,x)) nbad = nbad+1
+      if (conform) xyz(:,l-first1(l)-1,(first1(l)-1)/(nat+2)+1) = x(:)
     end do
 !$omp end parallel do
     ok = nbad == 0
+    !> as a rule the coordinates are needed next
+    if (ok.and.conform.and.nl == nall*(nat+2)) then
+      lastread%name = fname
+      call move_alloc(buf,lastread%buf)
+      call move_alloc(first,lastread%first)
+      call move_alloc(xyz,lastread%xyz)
+    end if
   end function quickparam
+
+  function xyztext(nat,at,xyz) result(s)
+!***************************************************************
+!* all atoms of a structure, lines separated by line breaks. One
+!* write statement for all of them is much faster than one for each
+!***************************************************************
+    implicit none
+    integer,intent(in) :: nat,at(nat)
+    real(wp),intent(in) :: xyz(3,nat)
+    character(len=65*nat-1) :: s
+    integer :: j
+    do j = 1,nat
+      s(65*j-64:65*j-1) = xyzline(at(j),xyz(:,j))
+      if (j < nat) s(65*j:65*j) = new_line('a')
+    end do
+  end function xyztext
 
   character(len=64) function xyzline(at,xyz) result(s)
 !***************************************************************
@@ -2156,10 +2234,21 @@ contains  !> MODULE PROCEDURES START HERE
 !***************************************************************
     implicit none
     character(len=*),intent(in) :: fname
-    character(len=:),allocatable,intent(out) :: buf
+    character(len=:),allocatable,target,intent(out) :: buf
     integer(int64),allocatable,intent(out) :: first(:)
     integer,intent(out) :: nl
-    integer(int64) :: n,i
+    integer(int64) :: n
+    integer(c_intptr_t) :: base
+    type(c_ptr) :: start,hit
+    interface
+      function memchr(s,c,n) bind(C) result(p)
+        import :: c_ptr,c_int,c_size_t
+        type(c_ptr),value :: s
+        integer(c_int),value :: c
+        integer(c_size_t),value :: n
+        type(c_ptr) :: p
+      end function memchr
+    end interface
     integer :: ich,io
     nl = 0
     n = 0
@@ -2178,17 +2267,17 @@ contains  !> MODULE PROCEDURES START HERE
       n = n+1
       buf(n:n) = new_line('a')
     end if
-    do i = 1,n
-      if (buf(i:i) == new_line('a')) nl = nl+1
-    end do
-    allocate (first(nl+1))
+    !> line breaks: C finds them many times faster than a loop over characters
+    allocate (first(n/32+2))
     first(1) = 1
-    nl = 0
-    do i = 1,n
-      if (buf(i:i) == new_line('a')) then
-        nl = nl+1
-        first(nl+1) = i+1
-      end if
+    start = c_loc(buf(1:1))
+    base = transfer(start,base)
+    do while (first(nl+1) <= n)
+      hit = memchr(transfer(base+first(nl+1)-1,start),10_c_int,int(n-first(nl+1)+1,c_size_t))
+      if (.not.c_associated(hit)) exit
+      if (nl+2 > size(first)) first = [first,first]
+      first(nl+2) = transfer(hit,base)-base+2
+      nl = nl+1
     end do
   end subroutine slurp
 
@@ -2224,7 +2313,28 @@ contains  !> MODULE PROCEDURES START HERE
     character(len=6) :: sym
     integer(int64),allocatable :: first(:)
     integer :: nl,i,j,l,nbad
+    real(wp) :: x(3)
     ok = .false.
+    if (known()) then
+      call move_alloc(lastread%buf,buf)
+      call move_alloc(lastread%first,first)
+!$omp parallel do default(shared) private(i,l)
+      do i = 1,nall
+        l = (i-1)*(nat+2)+1
+        xyz(:,:,i) = lastread%xyz(:,:,i)
+        if (present(comments)) comments(i) = buf(first(l+1):min(first(l+2)-2,first(l+1)+511))
+      end do
+!$omp end parallel do
+      do j = 1,nat
+        l = (nall-1)*(nat+2)+2+j
+        ok = quickline(buf(first(l):first(l+1)-2),sym,x)
+        at(j) = e2i(sym)
+      end do
+      deallocate (lastread%xyz,lastread%name)
+      ok = .true.
+      return
+    end if
+    if (allocated(lastread%buf)) deallocate (lastread%buf,lastread%first,lastread%xyz,lastread%name)
     call slurp(fname,buf,first,nl)
     if (nl < nall*(nat+2)) return
     nbad = 0
@@ -2243,6 +2353,26 @@ contains  !> MODULE PROCEDURES START HERE
     end do
 !$omp end parallel do
     ok = nbad == 0
+  contains
+    logical function known()
+!> has this file just been read by rdensembleparam and not been changed since?
+      character(len=:),allocatable :: now
+      integer(int64) :: n
+      integer :: ich,io
+      known = .false.
+      if (.not.allocated(lastread%buf)) return
+      if (lastread%name /= fname) return
+      if (size(lastread%xyz,2) /= nat.or.size(lastread%xyz,3) /= nall) return
+      open (newunit=ich,file=fname,access='stream',form='unformatted',status='old',action='read',iostat=io)
+      if (io /= 0) return
+      inquire (unit=ich,size=n)
+      if (n == len(lastread%buf,int64)-1) then
+        allocate (character(len=n) :: now)
+        read (ich,iostat=io) now
+        if (io == 0) known = now == lastread%buf(1:n)
+      end if
+      close (ich)
+    end function known
   end function quickensemble
 
   logical function quickline(line,sym,xyz) result(ok)
@@ -2558,6 +2688,40 @@ contains  !> MODULE PROCEDURES START HERE
 !============================================================!
 ! grep the energy from a line of strings
 !============================================================!
+  logical function quickenergy(line,energy) result(ok)
+!***************************************************************
+!* the energy in the usual comment lines: a number, or a number
+!* after "Epot =" or "Etot="; .false.: read it in another way
+!***************************************************************
+    implicit none
+    character(len=*),intent(in) :: line
+    real(wp),intent(out) :: energy
+    character(len=6) :: sym
+    character(len=30) :: num
+    real(wp) :: x(3)
+    integer :: i,j
+    ok = .false.
+    energy = 0.0_wp
+    i = verify(line,' ')
+    if (i == 0) return
+    if (index(line,'energy') /= 0) return
+    if (line(i:min(i+5,len(line))) == 'Epot =') then
+      i = i+6
+    else if (line(i:min(i+4,len(line))) == 'Etot=') then
+      i = i+5
+    end if
+    if (i > len(line)) return
+    j = verify(line(i:),' ')
+    if (j == 0) return
+    i = i+j-1
+    j = index(line(i:),' ')
+    if (j == 0) j = len(line)-i+2
+    if (j-1 > len(num)) return
+    num = line(i:i+j-2)
+    ok = quickline('X '//trim(num)//' 0.0 0.0',sym,x)
+    if (ok) energy = x(1)
+  end function quickenergy
+
   function grepenergy(line)
     implicit none
     real(wp) :: grepenergy
@@ -2565,6 +2729,7 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp) :: energy
     character(len=:),allocatable :: atmp
     integer :: i,io,k
+    if (quickenergy(line,grepenergy)) return
     atmp = trim(line)
     energy = 0.0_wp
     if (index(atmp,'energy=') .ne. 0) then

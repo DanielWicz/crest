@@ -20,8 +20,8 @@ module crest_gpu
 !* Optimisations: the GPU relaxes all structures at once. Each result
 !* is then CERTIFIED by the fp64 CPU code: its energy is the one that
 !* is reported, and if its gradient does not fulfil the convergence
-!* threshold the structure is handed to the regular optimiser. With the
-!* crude thresholds of a pre-optimisation this is done for a sample.
+!* threshold the structure is handed to the regular optimiser. In the
+!* preliminary optimisations of a search this is done for a sample.
 !* MD/MTD: all simulations run together and completely on the GPU
 !* (gpu_md_run). If they need something the GPU code does not have, at
 !* least energy and gradient come from the GPU (gpu_md_begin) and the
@@ -43,7 +43,7 @@ module crest_gpu
   private
 
   public :: gpu_relax,gpu_certify,gpu_report,gpu_md_begin,gpu_md_run
-  public :: gpu_rmsd
+  public :: gpu_rmsd,rmsd_pairs
   public :: gpu_tb_begin,gpu_tb_optimize,gpu_tb_energies
 
   !> approximate start-up cost of the GPU code (driver + run-time compilation), s
@@ -256,7 +256,7 @@ contains  !> MODULE PROCEDURES START HERE
     write (stdout,'(1x,a,i0,a,i0,a,f0.2,a)') 'GPU relaxation: ',count(state == 1),' of ',nall, &
     &     ' structures converged in ',omp_get_wtime()-t0,' s, checking them in double precision'
     !> finished, or converged but not checked in fp64
-    if (ethr > 9.0e-5_wp) then
+    if (calcs(1)%intermediate) then
       eshift = 0.0_wp
       associate (ff => calcs(1)%calcs(1)%ff_dat)
         if (allocated(ff%solvation)) eshift = ff%solvation%gshift
@@ -318,7 +318,7 @@ contains  !> MODULE PROCEDURES START HERE
 !========================================================================================!
   subroutine check_sample(calcs,nat,nall,at,xyz,e,state)
 !*******************************************************************
-!* Pre-optimisation: the structures will be optimised again, so the
+!* Preliminary optimisation: the structures will be optimised again, so the
 !* energies of the GPU (error below 1e-6 Eh) are good enough if those
 !* of a sample are confirmed. Then state changes from 1 to 2: finished.
 !*******************************************************************
@@ -403,6 +403,32 @@ contains  !> MODULE PROCEDURES START HERE
     call gfnff_gpu_rmsd(n,nall,x,j1,mirror,rmsd,io)
     done = io == 0
   end subroutine gpu_rmsd
+
+!========================================================================================!
+  subroutine rmsd_pairs(nat,nall,xyz,np,pairs,r)
+!*******************************************************************
+!* RMSDs after superposition of np pairs of structures, on the GPU
+!* if it is in use already, or with all threads
+!*******************************************************************
+    use ls_rmsd,only:rmsd
+    integer,intent(in) :: nat,nall,np,pairs(2,np)
+    real(wp),intent(in) :: xyz(3,nat,nall)
+    real(sp),intent(out) :: r(np)
+    real(wp) :: U(3,3),x(3),y(3),g(3,3),d,tgpu,tcpu
+    integer :: i
+    if (np < 1) return
+    !> measured: transfer of the structures to the GPU against the RMSDs on the CPU
+    tgpu = 3.0e-3_wp+5.0e-8_wp*nall*nat
+    tcpu = np*(5.0_wp+0.15_wp*nat)*1.0e-6_wp/omp_get_max_threads()
+    if ((lastnat /= 0.and.tcpu > tgpu).or.forced()) then
+      if (gffcu_rmsd_pairs(nat,nall,xyz,int(np,int64),pairs-1,r) == 0) return
+    end if
+    !$omp parallel do default(shared) private(i,U,x,y,g,d) schedule(static)
+    do i = 1,np
+      call rmsd(nat,xyz(:,:,pairs(1,i)),xyz(:,:,pairs(2,i)),0,U,x,y,d,.false.,g)
+      r(i) = real(d,sp)
+    end do
+  end subroutine rmsd_pairs
 
 !========================================================================================!
   subroutine gpu_md_run(calcs,mols,mddats,term,done,more)

@@ -45,8 +45,8 @@ and falls back to the CPU if one of them is missing.
   Hessians, open shells with g-xTB, f elements. These are left to the CPU as before.
 
 Structures optimised on the GPU are checked in double precision on the CPU: their energy is the one which is
-used, and those whose gradient is not converged are finished by the regular optimiser. In crude pre-optimisations,
-which are followed by another optimisation, this is done for a sample of 32, and for all if one of these fails.
+used, and those whose gradient is not converged are finished by the regular optimiser. In the preliminary optimisations
+of a search, which are followed by another one, this is done for a sample of 32, and for all if one of these fails.
 
 ## Running
 

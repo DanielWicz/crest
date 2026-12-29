@@ -2183,6 +2183,7 @@ subroutine cregen_file_wr(env,fname,nat,nall,at,xyz,comments)
   call boltz(nall,T,erel,p)
 
   allocate (c0(3,nat),xdum(3))
+  call unlink_file(fname)
   open (newunit=ich,file=fname)
   do i = 1,nall
     c0(:,:) = xyz(:,:,i)
@@ -2235,6 +2236,7 @@ subroutine cregen_conffile(env,cname,nat,nall,at,xyz,comments,ng,degen)
   c0(:,:) = xyz(:,:,1)
   write (newcomment,'(2x,f18.8)') er(1)
   call wrxyz('crest_best.xyz',nat,at,xyz(:,:,1),newcomment)
+  call unlink_file(cname)
   open (newunit=ich,file=trim(cname))
   do i = 1,ng
     k = degen(2,i)

@@ -37,6 +37,7 @@ module gfnff_gpu
   public :: gfnff_gpu_available,gfnff_gpu_message
   public :: gfnff_gpu_client,gfnff_gpu_optimize
   public :: gfnff_gpu_mdinput,gfnff_gpu_md,gfnff_gpu_prepare,gfnff_gpu_rmsd
+  public :: gffcu_rmsd_pairs
 #ifdef WITH_GFNFF
   public :: gfnff_gpu_register,gfnff_gpu_sp,gfnff_gpu_batch
 #endif
@@ -149,6 +150,15 @@ module gfnff_gpu
       real(c_float),intent(out) :: rmsd(*)
       integer(c_int) :: rc
     end function gffcu_rmsd
+    function gffcu_rmsd_pairs(n,nall,xyz,np,pairs,rmsd) bind(C) result(rc)
+      import :: c_int,c_double,c_float,c_long_long
+      integer(c_int),value :: n,nall
+      real(c_double),intent(in) :: xyz(*)
+      integer(c_long_long),value :: np
+      integer(c_int),intent(in) :: pairs(2,*) !> from 0
+      real(c_float),intent(out) :: rmsd(*)
+      integer(c_int) :: rc
+    end function gffcu_rmsd_pairs
     subroutine gffcu_prepare(kernels) bind(C)
       import :: c_int
       integer(c_int),value :: kernels
