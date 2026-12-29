@@ -2124,8 +2124,10 @@ contains  !> MODULE PROCEDURES START HERE
     conform = .true.
     call slurp(fname,buf,first,nl)
     if (nl < 1) return
-    allocate (coordinates(nl),source=.false.)
-    allocate (first1(nl),source=0)
+    allocate (coordinates(nl),first1(nl),stat=l)
+    if (l /= 0) return
+    coordinates = .false.
+    first1 = 0
     l = 1
     do while (l <= nl)
       n = headline(buf(first(l):first(l+1)-2))
@@ -2139,7 +2141,8 @@ contains  !> MODULE PROCEDURES START HERE
       l = l+2+n
     end do
     nbad = 0
-    if (conform) allocate (xyz(3,nat,nall))
+    if (conform) allocate (xyz(3,nat,nall),stat=l)
+    if (conform.and.l /= 0) return
 !$omp parallel do default(shared) private(l,sym,x,n) reduction(+:nbad)
     do l = 1,nl
       if (.not.coordinates(l)) cycle
@@ -2259,7 +2262,13 @@ contains  !> MODULE PROCEDURES START HERE
       close (ich)
       return
     end if
-    allocate (character(len=n+1) :: buf)
+    !> not enough memory: the general routines read line by line
+    allocate (character(len=n+1) :: buf,stat=io)
+    if (io == 0) allocate (first(n/32+2),stat=io)
+    if (io /= 0) then
+      close (ich)
+      return
+    end if
     read (ich,iostat=io) buf(1:n)
     close (ich)
     if (io /= 0) return
@@ -2268,7 +2277,6 @@ contains  !> MODULE PROCEDURES START HERE
       buf(n:n) = new_line('a')
     end if
     !> line breaks: C finds them many times faster than a loop over characters
-    allocate (first(n/32+2))
     first(1) = 1
     start = c_loc(buf(1:1))
     base = transfer(start,base)
@@ -2367,8 +2375,8 @@ contains  !> MODULE PROCEDURES START HERE
       if (io /= 0) return
       inquire (unit=ich,size=n)
       if (n == len(lastread%buf,int64)-1) then
-        allocate (character(len=n) :: now)
-        read (ich,iostat=io) now
+        allocate (character(len=n) :: now,stat=io)
+        if (io == 0) read (ich,iostat=io) now
         if (io == 0) known = now == lastread%buf(1:n)
       end if
       close (ich)

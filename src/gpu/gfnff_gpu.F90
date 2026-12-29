@@ -38,6 +38,7 @@ module gfnff_gpu
   public :: gfnff_gpu_client,gfnff_gpu_optimize
   public :: gfnff_gpu_mdinput,gfnff_gpu_md,gfnff_gpu_prepare,gfnff_gpu_rmsd
   public :: gffcu_rmsd_pairs
+  public :: gfnff_gpu_md_start,gfnff_gpu_md_finish,gffcu_md_cancel
 #ifdef WITH_GFNFF
   public :: gfnff_gpu_register,gfnff_gpu_sp,gfnff_gpu_batch
 #endif
@@ -150,6 +151,26 @@ module gfnff_gpu
       real(c_float),intent(out) :: rmsd(*)
       integer(c_int) :: rc
     end function gffcu_rmsd
+    function gffcu_md_start(id,in,x,v) bind(C) result(rc)
+      import :: c_int,c_double,gffcu_mdinput
+      integer(c_int),value :: id
+      type(gffcu_mdinput),intent(in) :: in
+      real(c_double),intent(in) :: x(*),v(*)
+      integer(c_int) :: rc
+    end function gffcu_md_start
+    function gffcu_md_finish(pick,npick,x,v,state,xtrj,etrj,segment,ctx) bind(C) result(rc)
+      import :: c_int,c_double,c_funptr,c_ptr
+      integer(c_int),intent(in) :: pick(*)
+      integer(c_int),value :: npick
+      real(c_double),intent(inout) :: x(*),v(*)
+      integer(c_int),intent(out) :: state(*)
+      real(c_double),intent(out) :: xtrj(*),etrj(*)
+      type(c_funptr),value :: segment
+      type(c_ptr),value :: ctx
+      integer(c_int) :: rc
+    end function gffcu_md_finish
+    subroutine gffcu_md_cancel() bind(C)
+    end subroutine gffcu_md_cancel
     function gffcu_rmsd_pairs(n,nall,xyz,np,pairs,rmsd) bind(C) result(rc)
       import :: c_int,c_double,c_float,c_long_long
       integer(c_int),value :: n,nall
@@ -277,6 +298,47 @@ contains  !> MODULE PROCEDURES START HERE
     end interface
     integer,intent(out) :: io
     type(gffcu_mdinput) :: in
+    call mdinput(md,in)
+    io = gffcu_md(int(id,c_int),in,x,v,state,xtrj,etrj,c_funloc(segment),c_null_ptr)
+  end subroutine gfnff_gpu_md
+
+  subroutine gfnff_gpu_md_start(id,md,x,v,io)
+!****************************************************************
+!* start simulations in the background. They advance while the GPU
+!* has nothing else to do
+!****************************************************************
+    integer,intent(in) :: id
+    type(gfnff_gpu_mdinput),intent(in),target :: md
+    real(wp),intent(in) :: x(:,:,:),v(:,:,:)
+    integer,intent(out) :: io
+    type(gffcu_mdinput) :: in
+    call mdinput(md,in)
+    io = gffcu_md_start(int(id,c_int),in,x,v)
+  end subroutine gfnff_gpu_md_start
+
+  subroutine gfnff_gpu_md_finish(pick,x,v,state,xtrj,etrj,segment,io)
+!****************************************************************
+!* wait for them. The rest as gfnff_gpu_md, for simulations pick(:)
+!****************************************************************
+    integer,intent(in) :: pick(:)
+    real(wp),intent(inout) :: x(:,:,:),v(:,:,:)
+    integer,intent(out) :: state(:)
+    real(wp),intent(out) :: xtrj(:,:,:,:),etrj(:,:)
+    interface
+      subroutine segment(ctx,step,nsnap) bind(C)
+        import :: c_ptr,c_int
+        type(c_ptr),value :: ctx
+        integer(c_int),value :: step,nsnap
+      end subroutine segment
+    end interface
+    integer,intent(out) :: io
+    io = gffcu_md_finish(int(pick-1,c_int),int(size(pick),c_int),x,v,state,xtrj,etrj,c_funloc(segment),c_null_ptr)
+  end subroutine gfnff_gpu_md_finish
+
+  subroutine mdinput(md,in)
+!> C form of the settings
+    type(gfnff_gpu_mdinput),intent(in),target :: md
+    type(gffcu_mdinput),intent(out) :: in
     in%abi = mdabi; in%nsim = md%nsim; in%nsteps = md%nsteps; in%seglen = md%seglen; in%sdump = md%sdump
     in%ncons = 0; in%maxcyc = md%maxcyc; in%ncv = md%ncv; in%cvstep = md%cvstep; in%stat = merge(1,0,md%static); in%nm = 0
     in%nrest = 0; in%dt = md%dt; in%thermo = md%thermo; in%ndofkb = md%ndofkb; in%tol = md%tol
@@ -299,8 +361,7 @@ contains  !> MODULE PROCEDURES START HERE
     if (allocated(md%restk)) then
       in%nrest = size(md%restk); in%restat = c_loc(md%restat); in%restr0 = c_loc(md%restr0); in%restk = c_loc(md%restk)
     end if
-    io = gffcu_md(int(id,c_int),in,x,v,state,xtrj,etrj,c_funloc(segment),c_null_ptr)
-  end subroutine gfnff_gpu_md
+  end subroutine mdinput
 
 #ifdef WITH_GFNFF
 !========================================================================================!

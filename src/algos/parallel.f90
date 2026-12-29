@@ -715,7 +715,9 @@ subroutine crest_search_multimd(env,mol,mddats,nsim)
   do i = 1,nsim
     call profiler%start(i)
   end do
-  call gpu_md_run(calculations,mols,mddats,term,gpudone)
+  !>    A search repeats its metadynamics from the same structure: the next ones are
+  !>    started already and advance while the GPU has nothing else to do
+  call gpu_md_run(calculations,mols,mddats,term,gpudone,again=mddats(1)%simtype == type_mtd)
   do i = 1,nsim
     call profiler%stop(i)
   end do

@@ -15,6 +15,10 @@ int gffcu_engrad1(int id, const double *xyz, double *e, double *g, double *q) {
   (void)id; (void)xyz; (void)e; (void)g; (void)q; return 1; }
 int gffcu_rmsd(int n, int nall, const double *xyz, const int *first, int mirror, float *out) {
   (void)n; (void)nall; (void)xyz; (void)first; (void)mirror; (void)out; return 1; }
+int gffcu_md_start(int id, const void *in, const double *x, const double *v) { (void)id; (void)in; (void)x; (void)v; return 1; }
+int gffcu_md_finish(const int *pick, int npick, double *x, double *v, int *state, double *xtrj, double *etrj, void *segment, void *ctx) {
+  (void)pick; (void)npick; (void)x; (void)v; (void)state; (void)xtrj; (void)etrj; (void)segment; (void)ctx; return 1; }
+void gffcu_md_cancel(void) {}
 int gffcu_rmsd_pairs(int n, int nall, const double *xyz, long long np, const int *pairs, float *out) {
   (void)n; (void)nall; (void)xyz; (void)np; (void)pairs; (void)out; return 1; }
 void gffcu_prepare(int kernels) { (void)kernels; }

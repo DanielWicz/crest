@@ -431,10 +431,11 @@ contains  !> MODULE PROCEDURES START HERE
   end subroutine rmsd_pairs
 
 !========================================================================================!
-  subroutine gpu_md_run(calcs,mols,mddats,term,done,more)
+  subroutine gpu_md_run(calcs,mols,mddats,term,done,more,again)
 !*******************************************************************
 !* Run the simulations mddats, starting from mols, on the GPU.
 !* done(i)=.false.: simulation i was not done, use subroutine dynamics
+!* again: the same simulations will be needed again, see dynamics_batch
 !* more: factor by which the simulations to follow are longer than these
 !*******************************************************************
     type(calcdata),intent(inout) :: calcs(:)
@@ -443,6 +444,7 @@ contains  !> MODULE PROCEDURES START HERE
     integer,intent(out) :: term(:)
     logical,intent(out) :: done(:)
     real(wp),intent(in),optional :: more
+    logical,intent(in),optional :: again
     integer,allocatable :: ra(:,:)
     real(wp),allocatable :: rr(:),rk(:),g(:,:,:),gref(:,:)
     real(wp) :: tcpu,test,e(1),eref,eshift
@@ -480,7 +482,7 @@ contains  !> MODULE PROCEDURES START HERE
       end if
       eshift = 0.0_wp
       if (allocated(ff%ff_dat%solvation)) eshift = ff%ff_dat%solvation%gshift
-      call dynamics_batch(mols,mddats,id,eshift,ra,rr,rk,term,done)
+      call dynamics_batch(mols,mddats,id,eshift,ra,rr,rk,term,done,again)
     end associate
 #endif
   end subroutine gpu_md_run

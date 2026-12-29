@@ -27,6 +27,7 @@ module dynamics_module
   use atmasses
   use shake_module
   use metadynamics_module
+  use gfnff_gpu,only:gfnff_gpu_mdinput
 !$ use omp_lib
   implicit none
 
@@ -117,6 +118,13 @@ module dynamics_module
     type(mddata),pointer :: dats(:) => null()
   end type mdbatch
   type(mdbatch),save,target :: batch
+  !> simulations in the background
+  type :: mdwaiting
+    integer :: id = 0
+    type(gfnff_gpu_mdinput) :: md
+    real(wp),allocatable :: x(:,:)
+  end type mdwaiting
+  type(mdwaiting),save :: waiting
 
   public :: dynamics
   public :: dynamics_batchable,dynamics_batch
@@ -578,7 +586,7 @@ contains  !> MODULE PROCEDURES START HERE
   end function dynamics_batchable
 
 !========================================================================================!
-  subroutine dynamics_batch(mols,dats,id,eshift,restat,restr0,restk,term,done)
+  subroutine dynamics_batch(mols,dats,id,eshift,restat,restr0,restk,term,done,again)
 !*********************************************************************
 !* The simulations of subroutine dynamics, all at once and completely
 !* on the GPU: same integrator, thermostat, SHAKE and bias, same files.
@@ -587,8 +595,11 @@ contains  !> MODULE PROCEDURES START HERE
 !* rest*   - harmonic distance restraints
 !* term(i) - termination status as in subroutine dynamics
 !* done(i) - false: simulation i has to be done with subroutine dynamics
+!* again   - The same simulations, with other random velocities, will probably be
+!*           wanted again: start them in the background when these are finished.
+!*           If they have been started before, use them.
 !*********************************************************************
-    use gfnff_gpu,only:gfnff_gpu_md,gfnff_gpu_mdinput
+    use gfnff_gpu,only:gfnff_gpu_md,gfnff_gpu_md_start,gfnff_gpu_md_finish
     type(coord),intent(inout) :: mols(:) !> unchanged
     type(mddata),intent(inout),target :: dats(:)
     integer,intent(in) :: id
@@ -597,7 +608,10 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp),intent(in) :: restr0(:),restk(:)
     integer,intent(out) :: term(:)
     logical,intent(out) :: done(:)
+    logical,intent(in),optional :: again
     type(gfnff_gpu_mdinput) :: md
+    integer,allocatable :: pick(:)
+    logical :: repeat
     integer :: n,i,k,m,io,nfreedom
     real(wp) :: edum
     real(wp),allocatable :: velo(:,:),ref(:,:)
@@ -714,7 +728,25 @@ contains  !> MODULE PROCEDURES START HERE
       open (newunit=batch%trj(i),file=trim(tmp))
     end do
 !>--- and go
-    call gfnff_gpu_md(id,md,batch%x,batch%v,batch%state,batch%xtrj,batch%etrj,batch_segment,io)
+    repeat = .false.
+    if (present(again)) repeat = again
+    io = 1
+    if (repeat) then
+      call find_waiting(pick)
+      if (allocated(pick)) then
+        call gfnff_gpu_md_finish(pick,batch%x,batch%v,batch%state,batch%xtrj,batch%etrj,batch_segment,io)
+        if (io /= 0) batch%ndump = 0
+      end if
+      if (allocated(waiting%x)) deallocate (waiting%x)
+    end if
+    if (io /= 0) then
+      do i = 1,m
+        batch%x(:,:,i) = mols(i)%xyz
+        rewind (batch%trj(i))
+        dats(i)%dumped = 0
+      end do
+      call gfnff_gpu_md(id,md,batch%x,batch%v,batch%state,batch%xtrj,batch%etrj,batch_segment,io)
+    end if
     do i = 1,m
       close (batch%trj(i))
       !> a structure outside the numerical range of the GPU code: repeat this simulation on the CPU
@@ -722,8 +754,66 @@ contains  !> MODULE PROCEDURES START HERE
       if (.not.done(i)) dats(i)%dumped = 0
       if (batch%state(i) /= 0) term(i) = merge(2,1,dats(i)%dumped > 0)
     end do
+    if (repeat.and.all(done).and.all(term == 0)) call start_next()
     call cleanup()
   contains
+    subroutine start_next()
+!> the same simulations with new velocities and bias displacements
+      if (.not.allocated(md%pert)) return
+      do i = 1,m
+        batch%x(:,:,i) = mols(i)%xyz
+        edum = merge(1.0_wp,2.0_wp,dats(i)%thermostat)*dats(i)%tsoll*0.5_wp*kB*float(nfreedom)
+        call mdinitu(mols(i),dats(i),velo,md%mass,edum,.false.)
+        batch%v(:,:,i) = velo
+        ref(:,:) = 0.0_wp
+        call rmsdcv_perturb(n,ref)
+        md%pert(:,:,i) = ref(:,md%atoms)
+      end do
+      call gfnff_gpu_md_start(id,md,batch%x,batch%v,io)
+      if (io /= 0) return
+      waiting%id = id
+      waiting%md = md
+      waiting%x = batch%x(:,:,1)
+    end subroutine start_next
+
+    subroutine find_waiting(p)
+!> p(i): which of the simulations in the background is the wanted simulation i?
+      integer,allocatable,intent(out) :: p(:)
+      logical,allocatable :: used(:)
+      integer :: a,b
+      if (.not.allocated(waiting%x)) return
+      associate (w => waiting%md)
+        if (waiting%id /= id.or.w%nsteps /= md%nsteps.or.w%seglen /= md%seglen.or.w%sdump /= md%sdump) return
+        if (w%maxcyc /= md%maxcyc.or.w%cvstep /= md%cvstep.or.w%ncv /= md%ncv.or.(w%static.neqv.md%static)) return
+        if (w%dt /= md%dt.or.w%thermo /= md%thermo.or.w%ndofkb /= md%ndofkb.or.w%tol /= md%tol) return
+        if (.not.allocated(md%pert)) return
+        if (size(waiting%x) /= 3*n.or.size(w%atoms) /= size(md%atoms)) return
+        if (any(w%mass /= md%mass).or.any(w%atoms /= md%atoms)) return
+        if (allocated(w%cons).neqv.allocated(md%cons)) return
+        if (allocated(md%cons)) then
+          if (size(w%cons) /= size(md%cons)) return
+          if (any(w%cons /= md%cons)) return
+        end if
+        if (allocated(w%restk).neqv.allocated(md%restk)) return
+        if (allocated(md%restk)) then
+          if (size(w%restk) /= size(md%restk)) return
+          if (any(w%restk /= md%restk).or.any(w%restr0 /= md%restr0).or.any(w%restat /= md%restat)) return
+        end if
+        allocate (p(m),source=0)
+        allocate (used(w%nsim),source=.false.)
+        do a = 1,m
+          if (any(mols(a)%xyz /= waiting%x)) exit
+          do b = 1,w%nsim
+            if (used(b).or.w%tsoll(b) /= md%tsoll(a).or.w%kpush(b) /= md%kpush(a)) cycle
+            if (w%alpha(b) /= md%alpha(a).or.w%ramp(b) /= md%ramp(a)) cycle
+            p(a) = b
+            used(b) = .true.
+            exit
+          end do
+        end do
+        if (any(p == 0)) deallocate (p)
+      end associate
+    end subroutine find_waiting
     subroutine cleanup()
       deallocate (batch%x,batch%v)
       if (allocated(batch%trj)) deallocate (batch%trj,batch%state,batch%xtrj,batch%etrj,batch%at)

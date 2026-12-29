@@ -37,6 +37,8 @@ and falls back to the CPU if one of them is missing.
   If there are fewer simulations than the GPU has processors, several work on each of them.
   Simulations with other settings (another thermostat, frozen atoms, wall potentials, ...)
   run on the CPU and only take energies and gradients from the GPU.
+  A search repeats its metadynamics from the same structure with other random velocities. The next ones are
+  started in advance and fill the time in which the GPU would wait for the CPU; at the end of the search they are discarded.
 - The RMSDs in CREGEN for ensembles of any method, in double precision. The result is the same.
 - `--gfn2` and `--gxtb`, in the gas phase, with ALPB and with GBSA (g-xTB: ALPB for water and
   octanol): the same calculations, for all structures of an ensemble together. The `xtb`
