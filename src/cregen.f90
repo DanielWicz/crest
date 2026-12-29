@@ -682,6 +682,9 @@ subroutine discardbroken(ch,env,topocheck,nat,nall,at,xyz,comments,newnall)
   logical :: distok,distcheck
   real(wp) :: cnorm
   logical :: dissoc
+  logical,allocatable :: broken(:)
+  real(wp),allocatable :: c1p(:,:),bondp(:,:),cnp(:)
+  integer,allocatable :: atp(:),at0p(:)
 
   !>--- if we don't wish to include all atoms:
   substruc = (nat .ne. env%rednat.and.env%subRMSD)
@@ -712,35 +715,41 @@ subroutine discardbroken(ch,env,topocheck,nat,nall,at,xyz,comments,newnall)
 
   allocate (order(nall),orderref(nall))
   !>--- loop over the structures
-  newnall = 0
-  llan = nall
+  allocate (broken(nall),source=.false.)
+!$omp parallel default(shared) private(j,erj,c1p,atp,at0p,bondp,cnp,frag,distok,cnorm,dissoc)
+  allocate (c1p(3,nat0),atp(nat0),at0p(nat0),bondp(nat0,nat0),cnp(nat0))
+  at0p(:) = at0(:)
+!$omp do schedule(static)
   do j = 1,nall
     erj = grepenergy(comments(j)) !> get energy of structure j
     if (.not.substruc) then
-      c1(:,:) = xyz(:,:,j)/bohr
+      c1p(:,:) = xyz(:,:,j)/bohr
     else
-      call maskedxyz(nat,nat0,xyz(:,:,j),c1,at,at0,env%includeRMSD)
-      c1 = c1/bohr
+      call maskedxyz(nat,nat0,xyz(:,:,j),c1p,at,at0p,env%includeRMSD)
+      c1p = c1p/bohr
     end if
-    distok = distcheck(nat0,c1) !> distance check
-    cnorm = sum(abs(c1))        !> clash check
+    distok = distcheck(nat0,c1p) !> distance check
+    cnorm = sum(abs(c1p))        !> clash check
 
     !>--- further checks: dissociation?
     dissoc = .false.
     if (abs(erj) .gt. 1.0d-6.and.cnorm .gt. 1.0d-6 &
     &   .and.distok.and.topocheck) then
-      dissoc = .false.
-      call mreclm(frag,nat0,at0,c1,atdum,bond,rcov,cn)
-      if (frag .gt. frag0) then
-        dissoc = .true.
-      end if
+      call mreclm(frag,nat0,at0p,c1p,atp,bondp,rcov,cnp)
+      dissoc = frag .gt. frag0
     end if
-
-    if (dissoc.or.(cnorm .lt. 1.0d-6).or.(.not.distok)) then
+    broken(j) = dissoc.or.(cnorm .lt. 1.0d-6).or.(.not.distok)
+  end do
+!$omp end do
+  deallocate (c1p,atp,at0p,bondp,cnp)
+!$omp end parallel
+  newnall = 0
+  llan = nall
+  do j = 1,nall
+    if (broken(j)) then
       !>--- move broken structures to the end of the matrix
       orderref(j) = llan
       llan = llan-1
-      !write(ch,*) 'removing structure',j
     else
       newnall = newnall+1
       orderref(j) = newnall
@@ -800,15 +809,15 @@ subroutine cregen_topocheck(ch,env,checkez,nat,nall,at,xyz,comments,newnall)
   integer,allocatable  :: atdum(:)
   real(wp),allocatable :: cn(:),bond(:,:)
   integer,allocatable :: toporef(:)
-  integer,allocatable :: topo(:)
+  integer,allocatable :: topop(:)
+  logical,allocatable :: broken(:),wrongez(:),neighp(:,:)
+  real(wp),allocatable :: c1p(:,:),cnp(:),bondp(:,:),ezp(:)
   logical,allocatable :: neighmat(:,:)
   integer :: nbonds
   integer :: j,l
   integer :: ntopo,ncc,ccfail
-  logical :: discard
   integer,allocatable :: ezat(:,:)
   real(wp),allocatable :: ezdihedref(:)
-  real(wp),allocatable :: ezdihed(:)
   real(wp) :: winkeldiff
 
   !>--- read the reference structure
@@ -817,7 +826,7 @@ subroutine cregen_topocheck(ch,env,checkez,nat,nall,at,xyz,comments,newnall)
 
   !>--- get the reference topology matrix (bonds)
   ntopo = nat*(nat+1)/2
-  allocate (toporef(ntopo),topo(ntopo))
+  allocate (toporef(ntopo))
   allocate (neighmat(nat,nat),source=.false.)
   allocate (bond(nat,nat),cn(nat),source=0.0_wp)
   cn = 0.0d0
@@ -839,7 +848,7 @@ subroutine cregen_topocheck(ch,env,checkez,nat,nall,at,xyz,comments,newnall)
     if (ncc > 0) then
       write (ch,'(''   => # of C=C bonds :'',i6)') ncc
       allocate (ezat(4,ncc))
-      allocate (ezdihedref(ncc),ezdihed(ncc),source=0.0d0)
+      allocate (ezdihedref(ncc),source=0.0d0)
       call ezccat(nat,atdum,cref,cn,ntopo,toporef,ncc,ezat)
       call ezccdihed(nat,cref,ncc,ezat,ezdihedref)
       !do i=1,ncc
@@ -851,43 +860,46 @@ subroutine cregen_topocheck(ch,env,checkez,nat,nall,at,xyz,comments,newnall)
   allocate (order(nall),orderref(nall))
   allocate (c1(3,nat))
   !>--- loop over the structures
-  ccfail = 0
-  newnall = 0
-  llan = nall
+  allocate (broken(nall),wrongez(nall),source=.false.)
+  if (.not.checkez) ncc = 0
+!$omp parallel default(shared) private(j,l,c1p,cnp,bondp,topop,neighp,ezp,winkeldiff)
+  allocate (c1p(3,nat),cnp(nat),bondp(nat,nat),topop(ntopo),neighp(nat,nat),ezp(max(1,ncc)))
+!$omp do schedule(static)
   do j = 1,nall
-    c1(1:3,1:nat) = xyz(1:3,1:nat,j)/bohr
+    c1p(1:3,1:nat) = xyz(1:3,1:nat,j)/bohr
     !>--- generate topo and compare
-    discard = .false.
-    cn = 0.0d0
-    bond = 0.0d0
-    call calc_ncoord(nat,at,c1,rcov,cn,400.0_wp,bond)
+    cnp = 0.0d0
+    bondp = 0.0d0
+    call calc_ncoord(nat,at,c1p,rcov,cnp,400.0_wp,bondp)
     if (allocated(env%excludeTOPO)) then
-      call bondtotopo_excl(nat,at,bond,cn,ntopo,topo,neighmat,env%excludeTOPO)
+      call bondtotopo_excl(nat,at,bondp,cnp,ntopo,topop,neighp,env%excludeTOPO)
     else
-      call bondtotopo(nat,at,bond,cn,ntopo,topo,neighmat)
+      call bondtotopo(nat,at,bondp,cnp,ntopo,topop,neighp)
     end if
-    do l = 1,ntopo
-      if (toporef(l) .ne. topo(l)) then
-        discard = .true.   !> if there is any mismatch in neighbor lists
-        exit
-      end if
-    end do
+    !> if there is any mismatch in neighbor lists
+    broken(j) = any(toporef(:) .ne. topop(:))
     !>--- get E/Z info of C=C, discard isomers
-    if (checkez.and..not.discard.and.ncc > 0) then
-      c1 = c1*bohr
-      call ezccdihed(nat,c1,ncc,ezat,ezdihed)
+    if (.not.broken(j).and.ncc > 0) then
+      c1p = c1p*bohr
+      call ezccdihed(nat,c1p,ncc,ezat,ezp)
       do l = 1,ncc
-        winkeldiff = ezdihedref(l)-ezdihed(l)
+        winkeldiff = ezdihedref(l)-ezp(l)
         winkeldiff = abs(winkeldiff)
         if (winkeldiff > 90.0_wp) then
-          discard = .true.
-          ccfail = ccfail+1
+          wrongez(j) = .true.
           exit
         end if
       end do
     end if
-
-    if (discard) then
+  end do
+!$omp end do
+  deallocate (c1p,cnp,bondp,topop,neighp,ezp)
+!$omp end parallel
+  ccfail = count(wrongez)
+  newnall = 0
+  llan = nall
+  do j = 1,nall
+    if (broken(j).or.wrongez(j)) then
       !>-- move broken structures to the end of the matrix
       orderref(j) = llan
       llan = llan-1
@@ -919,11 +931,10 @@ subroutine cregen_topocheck(ch,env,checkez,nat,nall,at,xyz,comments,newnall)
   deallocate (c1)
   deallocate (orderref,order)
   if (allocated(ezdihedref)) deallocate (ezdihedref)
-  if (allocated(ezdihed)) deallocate (ezdihed)
   if (allocated(ezat)) deallocate (ezat)
   deallocate (cn,bond)
   deallocate (neighmat)
-  deallocate (topo,toporef)
+  deallocate (toporef)
   deallocate (atdum)
   deallocate (cref)
   return
@@ -1162,6 +1173,7 @@ subroutine cregen_CRE(ch,env,nat,nall,at,xyz,comments,nallout,group,nosort)
   use crest_data
   use strucrd
   use ls_rmsd
+  use crest_gpu,only:gpu_rmsd
   use axis_module
   use utilities
   implicit none
@@ -1194,6 +1206,8 @@ subroutine cregen_CRE(ch,env,nat,nall,at,xyz,comments,nallout,group,nosort)
   real(wp),allocatable :: rot(:,:)
   real(wp) :: rotdum(3),bdum
   !>--- RMSD data
+  integer,allocatable :: maskgpu(:)
+  logical :: gpudone
   real(sp),allocatable :: rmat(:) !SINGLE PRECISION
   real(wp) :: rdum,dr,rdum2
   real(wp),allocatable :: gdum(:,:),Udum(:,:),xdum(:),ydum(:) !dummy tensors
@@ -1285,7 +1299,16 @@ subroutine cregen_CRE(ch,env,nat,nall,at,xyz,comments,nallout,group,nosort)
   write (stdout,'(a)',advance='no') 'CREGEN> running RMSDs ...'
   flush (stdout)
   !++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++!
-  if (.not.substruc) then !regular case, all atoms included in RMSD
+  allocate (maskgpu(nat),source=1)
+  if (substruc) then
+    maskgpu(:) = includeRMSD(:)
+  else if (heavy) then
+    call heavymask(nat,at,maskgpu)
+  end if
+  call gpu_rmsd(nat,nall,xyz,maskgpu,size(rmat,kind=id),rmap1,rmap2,enantio,rmat,gpudone)
+  if (gpudone) then
+    continue
+  else if (.not.substruc) then !regular case, all atoms included in RMSD
     if (.not.heavy) then    !really, the regular case
       do i = 1,nall
         c0(1:3,1:nat) = xyz(1:3,1:nat,i)

@@ -590,7 +590,7 @@ subroutine crest_search_multimd(env,mol,mddats,nsim)
 !* subroutine crest_search_multimd
 !* this runs #nsim MDs on the same structure (mol)
 !*****************************************************
-  use crest_parameters,only:wp,stdout,sep
+  use crest_parameters,only:wp,stdout,sep,int64
   use crest_data
   use crest_calculator
   use strucrd
@@ -598,13 +598,16 @@ subroutine crest_search_multimd(env,mol,mddats,nsim)
   use iomod,only:makedir,directory_exist,remove
   use omp_lib
   use crest_restartlog,only:trackrestart,restart_write_dummy
-  use crest_gpu,only:gpu_md_begin
+  use crest_gpu,only:gpu_md_begin,gpu_md_run
   implicit none
   type(systemdata),intent(inout) :: env
   type(mddata) :: mddats(nsim)
   integer :: nsim
   type(coord) :: mol
   type(coord),allocatable :: moltmps(:)
+  type(coord),allocatable :: mols(:)
+  integer :: term(nsim)   !> result of the simulations done on the GPU
+  logical :: gpudone(nsim)
   integer :: i,j,io,ich
   logical :: pr,ex,nested
   integer :: T,Tn
@@ -678,8 +681,17 @@ subroutine crest_search_multimd(env,mol,mddats,nsim)
   pr = .false.
   call profiler%init(nsim)
 
-!>--- take energies and gradients from the GPU if that is faster (GFN-FF only)
-  call gpu_md_begin(calculations,mol,nsim,maxval(mddats(:)%length_steps))
+!>--- all simulations at once on the GPU, if possible (GFN-FF only)
+  allocate (mols(nsim),source=mol)
+  do i = 1,nsim
+    call profiler%start(i)
+  end do
+  call gpu_md_run(calculations,mols,mddats,term,gpudone)
+  do i = 1,nsim
+    call profiler%stop(i)
+  end do
+!>--- or take energies and gradients from the GPU if that is faster
+  if (.not.all(gpudone)) call gpu_md_begin(calculations,mol,nsim,maxval(mddats(:)%length_steps))
 
   !>--- run the MDs
   !$omp parallel &
@@ -709,9 +721,13 @@ subroutine crest_search_multimd(env,mol,mddats,nsim)
     call parallel_md_block_printout(mddats(vz),vz)
 
     !>--- the acutal MD call with timing
-    call profiler%start(vz)
-    call dynamics(moltmps(job),mddats(vz),calculations(job),pr,io)
-    call profiler%stop(vz)
+    if (gpudone(vz)) then
+      io = term(vz)
+    else
+      call profiler%start(vz)
+      call dynamics(moltmps(job),mddats(vz),calculations(job),pr,io)
+      call profiler%stop(vz)
+    end if
 
     !>--- finish printout (thread safe)
     call parallel_md_finish_printout(mddats(vz),vz,io,profiler)
@@ -735,20 +751,23 @@ contains
     logical :: ex
     integer :: i,io,ich,ich2
     character(len=:),allocatable :: atmp
-    character(len=256) :: btmp
-    open (newunit=ich,file='crest_dynamics.trj')
+    character(len=:),allocatable :: content
+    integer(int64) :: length
+    open (newunit=ich,file='crest_dynamics.trj',access='stream',form='unformatted',status='replace')
     do i = 1,n
       atmp = mddats(i)%trajectoryfile
       inquire (file=atmp,exist=ex)
       if (ex) then
-        open (newunit=ich2,file=atmp)
-        io = 0
-        do while (io == 0)
-          read (ich2,'(a)',iostat=io) btmp
-          if (io == 0) then
-            write (ich,'(a)') trim(btmp)
-          end if
-        end do
+        !> copy the file in one piece, it may have a million lines
+        open (newunit=ich2,file=atmp,access='stream',form='unformatted',action='read')
+        inquire (unit=ich2,size=length)
+        allocate (character(len=length) :: content)
+        read (ich2,iostat=io) content
+        if (io == 0.and.length > 0) then
+          write (ich) content
+          if (content(length:length) /= new_line('a')) write (ich) new_line('a')
+        end if
+        deallocate (content)
         close (ich2)
       end if
     end do
@@ -914,7 +933,7 @@ subroutine crest_search_multimd2(env,mols,mddats,nsim)
 !* subroutine crest_search_multimd2
 !* this runs #nsim MDs on #nsim selected different structures (mols)
 !*******************************************************************
-  use crest_parameters,only:wp,stdout,sep
+  use crest_parameters,only:wp,stdout,sep,int64
   use crest_data
   use crest_calculator
   use strucrd
@@ -923,7 +942,7 @@ subroutine crest_search_multimd2(env,mols,mddats,nsim)
   use iomod,only:makedir,directory_exist,remove
   use omp_lib
   use crest_restartlog,only:trackrestart,restart_write_dummy
-  use crest_gpu,only:gpu_md_begin
+  use crest_gpu,only:gpu_md_begin,gpu_md_run
   implicit none
   !> INPUT
   type(systemdata),intent(inout) :: env
@@ -931,6 +950,8 @@ subroutine crest_search_multimd2(env,mols,mddats,nsim)
   integer :: nsim
   type(coord) :: mols(nsim)
   type(coord),allocatable :: moltmps(:)
+  integer :: term(nsim)   !> result of the simulations done on the GPU
+  logical :: gpudone(nsim)
   integer :: i,j,io,ich
   logical :: pr,ex,nested
   integer :: T,Tn
@@ -996,8 +1017,16 @@ subroutine crest_search_multimd2(env,mols,mddats,nsim)
   pr = .false.
   call profiler%init(nsim)
 
-!>--- take energies and gradients from the GPU if that is faster (GFN-FF only)
-  call gpu_md_begin(calculations,mols(1),nsim,maxval(mddats(:)%length_steps))
+!>--- all simulations at once on the GPU, if possible (GFN-FF only)
+  do i = 1,nsim
+    call profiler%start(i)
+  end do
+  call gpu_md_run(calculations,mols,mddats,term,gpudone)
+  do i = 1,nsim
+    call profiler%stop(i)
+  end do
+!>--- or take energies and gradients from the GPU if that is faster
+  if (.not.all(gpudone)) call gpu_md_begin(calculations,mols(1),nsim,maxval(mddats(:)%length_steps))
 
 !>--- run the MDs
   !$omp parallel &
@@ -1025,9 +1054,13 @@ subroutine crest_search_multimd2(env,mols,mddats,nsim)
     call parallel_md_block_printout(mddats(vz),vz)
 
     !>--- the acutal MD call with timing
-    call profiler%start(vz)
-    call dynamics(moltmps(job),mddats(vz),calculations(job),pr,io)
-    call profiler%stop(vz)
+    if (gpudone(vz)) then
+      io = term(vz)
+    else
+      call profiler%start(vz)
+      call dynamics(moltmps(job),mddats(vz),calculations(job),pr,io)
+      call profiler%stop(vz)
+    end if
 
     !>--- finish printout (thread safe)
     call parallel_md_finish_printout(mddats(vz),vz,io,profiler)
@@ -1052,20 +1085,23 @@ contains
     logical :: ex
     integer :: i,io,ich,ich2
     character(len=:),allocatable :: atmp
-    character(len=256) :: btmp
-    open (newunit=ich,file='crest_dynamics.trj')
+    character(len=:),allocatable :: content
+    integer(int64) :: length
+    open (newunit=ich,file='crest_dynamics.trj',access='stream',form='unformatted',status='replace')
     do i = 1,n
       atmp = mddats(i)%trajectoryfile
       inquire (file=atmp,exist=ex)
       if (ex) then
-        open (newunit=ich2,file=atmp)
-        io = 0
-        do while (io == 0)
-          read (ich2,'(a)',iostat=io) btmp
-          if (io == 0) then
-            write (ich,'(a)') trim(btmp)
-          end if
-        end do
+        !> copy the file in one piece, it may have a million lines
+        open (newunit=ich2,file=atmp,access='stream',form='unformatted',action='read')
+        inquire (unit=ich2,size=length)
+        allocate (character(len=length) :: content)
+        read (ich2,iostat=io) content
+        if (io == 0.and.length > 0) then
+          write (ich) content
+          if (content(length:length) /= new_line('a')) write (ich) new_line('a')
+        end if
+        deallocate (content)
         close (ich2)
       end if
     end do

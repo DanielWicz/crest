@@ -36,6 +36,7 @@ module gfnff_gpu
 
   public :: gfnff_gpu_available,gfnff_gpu_message
   public :: gfnff_gpu_client,gfnff_gpu_optimize
+  public :: gfnff_gpu_mdinput,gfnff_gpu_md,gfnff_gpu_prepare,gfnff_gpu_rmsd
 #ifdef WITH_GFNFF
   public :: gfnff_gpu_register,gfnff_gpu_sp,gfnff_gpu_batch
 #endif
@@ -57,6 +58,42 @@ module gfnff_gpu
     type(c_ptr) :: nref,cnref,c6
     type(c_ptr) :: vdwr,rho,svdw,vdwsa,wrp,gamsasa,hbmag,anggrid,angwt
   end type gffcu_input
+
+  integer,parameter :: mdabi = 1 !> version of the MD interface (GFFCU_MD_ABI)
+
+  !> mirrors gffcu_mdinput in gfnff_cuda.h
+  type,bind(C) :: gffcu_mdinput
+    integer(c_int) :: abi,nsim,nsteps,seglen,sdump,ncons,maxcyc,ncv,cvstep,stat,nm,nrest
+    real(c_double) :: dt,thermo,ndofkb,tol
+    type(c_ptr) :: mass,tsoll,kpush,alpha,ramp
+    type(c_ptr) :: cons,dist
+    type(c_ptr) :: atoms,pert,cv
+    type(c_ptr) :: restat,restr0,restk
+  end type gffcu_mdinput
+
+  !> a set of simulations of one molecule which differ in start, temperature and bias.
+  !> Atomic units, atoms are counted from 1
+  type :: gfnff_gpu_mdinput
+    integer :: nsim = 0,nsteps = 0
+    integer :: seglen = 0  !> steps between two calls of the segment routine
+    integer :: sdump = 0   !> a snapshot every sdump steps
+    integer :: maxcyc = 0  !> SHAKE
+    integer :: cvstep = 0  !> steps between two bias structures
+    integer :: ncv = 0     !> most bias structures of a simulation, 0 = no bias
+    logical :: static = .false. !> the bias is the list cv and does not change
+    real(wp) :: dt = 0.0_wp
+    real(wp) :: thermo = 0.0_wp !> time step / coupling time, 0 = no thermostat
+    real(wp) :: ndofkb = 0.0_wp !> degrees of freedom times Boltzmann constant
+    real(wp) :: tol = 0.0_wp
+    real(wp),allocatable :: mass(:),tsoll(:),kpush(:),alpha(:),ramp(:)
+    integer,allocatable :: cons(:,:)   !> SHAKE pairs
+    real(wp),allocatable :: dist(:,:)  !> and their squared distances (pair,simulation)
+    integer,allocatable :: atoms(:)    !> atoms of the RMSD
+    real(wp),allocatable :: pert(:,:,:) !> displacement of the first bias structure (3,atom,simulation)
+    real(wp),allocatable :: cv(:,:,:)   !> fixed bias structures (3,atom,structure)
+    integer,allocatable :: restat(:,:)  !> harmonic distance restraints
+    real(wp),allocatable :: restr0(:),restk(:)
+  end type gfnff_gpu_mdinput
 
   interface
     function gffcu_available() bind(C) result(n)
@@ -104,6 +141,29 @@ module gfnff_gpu
       real(c_double),value :: ethr,gthr,maxdispl
       integer(c_int) :: rc
     end function gffcu_optimize
+    function gffcu_rmsd(n,nall,xyz,first,mirror,rmsd) bind(C) result(rc)
+      import :: c_int,c_double,c_float
+      integer(c_int),value :: n,nall,mirror
+      real(c_double),intent(in) :: xyz(*)
+      integer(c_int),intent(in) :: first(*)
+      real(c_float),intent(out) :: rmsd(*)
+      integer(c_int) :: rc
+    end function gffcu_rmsd
+    subroutine gffcu_prepare(kernels) bind(C)
+      import :: c_int
+      integer(c_int),value :: kernels
+    end subroutine gffcu_prepare
+    function gffcu_md(id,in,x,v,state,xtrj,etrj,segment,ctx) bind(C) result(rc)
+      import :: c_int,c_double,gffcu_mdinput,c_funptr,c_ptr
+      integer(c_int),value :: id
+      type(gffcu_mdinput),intent(in) :: in
+      real(c_double),intent(inout) :: x(*),v(*)
+      integer(c_int),intent(out) :: state(*)
+      real(c_double),intent(out) :: xtrj(*),etrj(*)
+      type(c_funptr),value :: segment
+      type(c_ptr),value :: ctx
+      integer(c_int) :: rc
+    end function gffcu_md
   end interface
 
 !========================================================================================!
@@ -158,6 +218,79 @@ contains  !> MODULE PROCEDURES START HERE
     io = gffcu_optimize(int(id,c_int),int(nall,c_int),xyz,energy,gnorm,iter,state, &
     &                   ethr,gthr,maxdispl,int(maxcycle,c_int),int(size(restk),c_int),restat,restr0,restk)
   end subroutine gfnff_gpu_optimize
+
+  subroutine gfnff_gpu_rmsd(nat,nall,xyz,first,mirror,rmsd,io)
+!****************************************************************
+!* RMSD after superposition of structure i with structures
+!* first(i)...i-1, in this order without gaps. Any method.
+!* mirror: or with the mirror image, if that is smaller
+!****************************************************************
+    integer,intent(in) :: nat,nall,first(nall)
+    real(wp),intent(in) :: xyz(3,nat,nall)
+    logical,intent(in) :: mirror
+    real(c_float),intent(out) :: rmsd(*)
+    integer,intent(out) :: io
+    io = gffcu_rmsd(int(nat,c_int),int(nall,c_int),xyz,int(first-1,c_int),merge(1_c_int,0_c_int,mirror),rmsd)
+  end subroutine gfnff_gpu_rmsd
+
+  subroutine gfnff_gpu_prepare(optimizer,dynamics)
+!****************************************************************
+!* kernels which will be needed soon: they are compiled together
+!* when the next topology is registered
+!****************************************************************
+    logical,intent(in) :: optimizer,dynamics
+    call gffcu_prepare(1+merge(2,0,optimizer)+merge(4,0,dynamics))
+  end subroutine gfnff_gpu_prepare
+
+  subroutine gfnff_gpu_md(id,md,x,v,state,xtrj,etrj,segment,io)
+!****************************************************************
+!* run all simulations of md on the GPU.
+!* x,v(3,nat,nsim): start on input, end on output. After every
+!*                  seglen steps they are current, xtrj(3,nat,nsim,:)
+!*                  and etrj(nsim,:) hold the nsnap snapshots taken
+!*                  since the last time (at most (seglen-1)/sdump+2)
+!*                  and segment(ctx,step,nsnap) is called
+!* state: 0 finished, else 4*step+reason. 1 = energy failed,
+!*        2 = SHAKE failed
+!****************************************************************
+    integer,intent(in) :: id
+    type(gfnff_gpu_mdinput),intent(in),target :: md
+    real(wp),intent(inout) :: x(:,:,:),v(:,:,:)
+    integer,intent(out) :: state(:)
+    real(wp),intent(out) :: xtrj(:,:,:,:),etrj(:,:)
+    interface
+      subroutine segment(ctx,step,nsnap) bind(C)
+        import :: c_ptr,c_int
+        type(c_ptr),value :: ctx
+        integer(c_int),value :: step,nsnap
+      end subroutine segment
+    end interface
+    integer,intent(out) :: io
+    type(gffcu_mdinput) :: in
+    in%abi = mdabi; in%nsim = md%nsim; in%nsteps = md%nsteps; in%seglen = md%seglen; in%sdump = md%sdump
+    in%ncons = 0; in%maxcyc = md%maxcyc; in%ncv = md%ncv; in%cvstep = md%cvstep; in%stat = merge(1,0,md%static); in%nm = 0
+    in%nrest = 0; in%dt = md%dt; in%thermo = md%thermo; in%ndofkb = md%ndofkb; in%tol = md%tol
+    in%mass = c_loc(md%mass); in%tsoll = c_loc(md%tsoll)
+    in%kpush = c_null_ptr; in%alpha = c_null_ptr; in%ramp = c_null_ptr; in%cons = c_null_ptr; in%dist = c_null_ptr
+    in%atoms = c_null_ptr; in%pert = c_null_ptr; in%cv = c_null_ptr
+    in%restat = c_null_ptr; in%restr0 = c_null_ptr; in%restk = c_null_ptr
+    if (allocated(md%cons)) then
+      in%ncons = size(md%cons,2); in%cons = c_loc(md%cons); in%dist = c_loc(md%dist)
+    end if
+    if (md%ncv > 0) then
+      in%nm = size(md%atoms); in%atoms = c_loc(md%atoms)
+      in%kpush = c_loc(md%kpush); in%alpha = c_loc(md%alpha); in%ramp = c_loc(md%ramp)
+      if (md%static) then
+        in%cv = c_loc(md%cv)
+      else
+        in%pert = c_loc(md%pert)
+      end if
+    end if
+    if (allocated(md%restk)) then
+      in%nrest = size(md%restk); in%restat = c_loc(md%restat); in%restr0 = c_loc(md%restr0); in%restk = c_loc(md%restk)
+    end if
+    io = gffcu_md(int(id,c_int),in,x,v,state,xtrj,etrj,c_funloc(segment),c_null_ptr)
+  end subroutine gfnff_gpu_md
 
 #ifdef WITH_GFNFF
 !========================================================================================!

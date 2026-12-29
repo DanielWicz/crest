@@ -39,6 +39,7 @@ subroutine trialMD_calculator(env)
   use crest_data
   use crest_calculator
   use dynamics_module
+  use crest_gpu,only:gpu_md_run
   use strucrd
   use iomod
   implicit none
@@ -64,6 +65,11 @@ subroutine trialMD_calculator(env)
   real(wp) :: energy
   real(wp),allocatable :: grd(:,:)
   integer :: T,Tn
+  type(calcdata) :: gcalc(1)
+  type(coord) :: gmol(1)
+  type(mddata) :: gmd(1)
+  integer :: gterm(1)
+  logical :: gdone(1)
   character(len=*),parameter :: dirnam = 'TRIALMD'
 
 !>--- OMP settings (should be set to 1 to simulate max parallelization)
@@ -137,7 +143,21 @@ subroutine trialMD_calculator(env)
     io = 1
     !================================!
     call profiler%start(counter)
-    call dynamics(mol,MD,env%calc,pr,io)
+    !> on the GPU like the simulations to follow, if possible
+    gcalc(1) = env%calc
+    gmol(1) = mol
+    gmd(1) = MD
+    call mdautoset(gmd(1),io)
+    call gpu_md_run(gcalc,gmol,gmd,gterm,gdone,env%mdtime*max(1,env%nmetadyn)/MD%length_ps/max(1,env%threads))
+    !> the force field topology has been set up: all later calculations have to use the same one
+    env%calc = gcalc(1)
+    if (gdone(1)) then
+      io = gterm(1)
+      MD%length_steps = gmd(1)%length_steps
+    else
+      io = 1
+      call dynamics(mol,MD,env%calc,pr,io)
+    end if
     call profiler%stop(counter)
     !================================!
 
@@ -190,7 +210,11 @@ subroutine trialMD_calculator(env)
 
 !>--- If we succeded and exited the above loop, estimate runtime for multiple MTDs
   rtime = profiler%get(counter)
-  call timeestimate(rtime,env%mdtime,env%nmetadyn,env%threads)
+  if (gdone(1)) then
+    write (stdout,'(1x,a)') 'The MTDs will run together on the GPU'
+  else
+    call timeestimate(rtime,env%mdtime,env%nmetadyn,env%threads)
+  end if
 
   return
 !=========================================================================================!

@@ -274,10 +274,11 @@ contains  !> MODULE PROCEDURES START HERE
     logical :: conformdum
     integer :: dum,iosum
     integer :: natref
-    real(wp) :: x,y,z
+    real(wp) :: x,y,z,xyz(3)
     integer :: i,j,k,ich,io
     logical :: ex
     character(len=10) :: str
+    character(len=128) :: line
     conformdum = .true.
     nat = 0
     nall = 0
@@ -294,6 +295,10 @@ contains  !> MODULE PROCEDURES START HERE
       if (io < 0) exit
       iosum = 0
       do i = 1,dum
+        read (ich,'(a)',iostat=io) line
+        if (io < 0) exit
+        if (quickline(line,str,xyz)) cycle
+        backspace (ich)
         read (ich,*,iostat=io) str,x,y,z
         if (io < 0) exit
         iosum = iosum+io
@@ -2002,6 +2007,79 @@ contains  !> MODULE PROCEDURES START HERE
 ! read a line of coordinates and determine by itself
 ! if the format is x,y,z,at or at,x,y,z
 !============================================================!
+  logical function quickline(line,sym,xyz) result(ok)
+!***************************************************************
+!* Read the usual form of a line of an xyz file, "C 1.0 2.0 3.0".
+!* .false.: anything else, has to be read with list-directed input,
+!* which is much slower. The values are the same: a number of up to
+!* 15 digits and a power of ten up to 22 are exact, so their quotient
+!* is rounded only once.
+!***************************************************************
+    implicit none
+    character(len=*),intent(in) :: line
+    character(len=*),intent(inout) :: sym
+    real(wp),intent(inout) :: xyz(3)
+    real(wp),parameter :: p10(0:15) = [1.0e0_wp,1.0e1_wp,1.0e2_wp,1.0e3_wp,1.0e4_wp,1.0e5_wp, &
+    & 1.0e6_wp,1.0e7_wp,1.0e8_wp,1.0e9_wp,1.0e10_wp,1.0e11_wp,1.0e12_wp,1.0e13_wp,1.0e14_wp,1.0e15_wp]
+    real(wp) :: x(3)
+    integer(int64) :: m
+    integer :: i,j,k,n,nd,nf,c
+    logical :: neg,point
+    ok = .false.
+    n = len(line)
+    i = 1
+    call skip()
+    j = i
+    do while (i <= n)
+      c = ior(iachar(line(i:i)),32)
+      if (c < iachar('a').or.c > iachar('z')) exit
+      i = i+1
+    end do
+    if (i == j.or.i-j > min(2,len(sym)).or.i > n) return
+    if (line(i:i) /= ' ') return
+    do k = 1,3
+      call skip()
+      if (i > n) return
+      neg = line(i:i) == '-'
+      if (neg) i = i+1
+      m = 0
+      nd = 0
+      nf = 0
+      point = .false.
+      do while (i <= n)
+        c = iachar(line(i:i))-iachar('0')
+        if (c >= 0.and.c <= 9) then
+          m = 10*m+c
+          if (m > 0) nd = nd+1
+          if (point) nf = nf+1
+          if (nd > 15.or.nf > 15) return
+        else if (line(i:i) == '.'.and..not.point) then
+          point = .true.
+        else
+          exit
+        end if
+        i = i+1
+      end do
+      if (i <= n) then
+        if (line(i:i) /= ' ') return
+      end if
+      if (.not.point.or.line(i-1:i-1) == '-'.or.(line(i-1:i-1) == '.'.and.nd == 0)) return
+      x(k) = real(m,wp)/p10(nf)
+      if (neg) x(k) = -x(k)
+    end do
+    sym = line(j:)
+    sym = sym(1:index(sym//' ',' ')-1)
+    xyz(:) = x(:)
+    ok = .true.
+  contains
+    subroutine skip()
+      do while (i <= n)
+        if (line(i:i) /= ' ') exit
+        i = i+1
+      end do
+    end subroutine skip
+  end function quickline
+
   subroutine coordline(line,sym,xyz,io)
     implicit none
     character(len=*) :: line
@@ -2010,6 +2088,7 @@ contains  !> MODULE PROCEDURES START HERE
     integer,intent(out) :: io
 
     io = 0
+    if (quickline(line,sym,xyz)) return
     read (line,*,iostat=io) xyz(1:3),sym
     if (io .ne. 0) then
       read (line,*,iostat=io) sym,xyz(1:3)
@@ -2121,9 +2200,28 @@ contains  !> MODULE PROCEDURES START HERE
     implicit none
     character(len=*),intent(in) :: cin
     character(len=:),allocatable :: c
+    character(len=2) :: lab
     integer :: iout
     integer :: i,j,k,ich,io,Z
     logical :: ex
+    !> one or two letters, the usual case
+    i = len_trim(cin)
+    if (i == 1.or.i == 2) then
+      lab = cin
+      do j = 1,i
+        k = ior(iachar(lab(j:j)),32)
+        if (k < iachar('a').or.k > iachar('z')) exit
+        lab(j:j) = achar(merge(k-32,k,j == 1))
+      end do
+      if (j > i) then
+        do j = 1,118
+          if (PSE(j) == lab) then
+            e2i = j
+            return
+          end if
+        end do
+      end if
+    end if
     c = trim(convertlable(cin))
     read (cin,*,iostat=io) j
     if (io == 0) Z = j

@@ -105,7 +105,21 @@ module dynamics_module
     procedure :: defaults => md_defaults_fallback
   end type mddata
 
+  !> simulations which run together on the GPU, see dynamics_batch
+  type :: mdbatch
+    integer :: id = 0
+    real(wp) :: eshift = 0.0_wp
+    integer :: nat = 0
+    integer,allocatable :: trj(:),at(:)
+    integer,allocatable :: state(:)
+    real(wp),allocatable :: x(:,:,:),v(:,:,:),xtrj(:,:,:,:),etrj(:,:)
+    integer :: ndump = 0 !> snapshots taken so far
+    type(mddata),pointer :: dats(:) => null()
+  end type mdbatch
+  type(mdbatch),save,target :: batch
+
   public :: dynamics
+  public :: dynamics_batchable,dynamics_batch
   public :: mdautoset
 
 !========================================================================================!
@@ -512,6 +526,241 @@ contains  !> MODULE PROCEDURES START HERE
 
     return
   end subroutine dynamics
+
+!========================================================================================!
+  function dynamics_batchable(dats,calc) result(ok)
+!************************************************************
+!* can these simulations run together in dynamics_batch?
+!* They may differ in start, temperature and bias strength.
+!* The potential has to be checked by the caller.
+!************************************************************
+    type(mddata),intent(in) :: dats(:)
+    type(calcdata),intent(in) :: calc
+    logical :: ok
+    integer :: i
+    ok = .false.
+    if (calc%nfreeze > 0) return
+    associate (a => dats(1))
+      do i = 1,size(dats)
+        associate (b => dats(i))
+          if (b%restart.or.allocated(b%active_potentials)) return
+          if (b%simtype /= a%simtype.or.b%npot /= a%npot.or.b%npot > 1) return
+          if (b%length_steps /= a%length_steps.or.b%tstep /= a%tstep.or.b%dumpstep /= a%dumpstep) return
+          if (b%length_ps /= a%length_ps.or.b%sdump /= a%sdump.or.b%blockl /= a%blockl.or.b%md_hmass /= a%md_hmass) return
+          if (b%thermostat.neqv.a%thermostat) return
+          if (b%thermostat.and.trim(b%thermotype) /= 'berendsen') return
+          if (b%thermo_damp /= a%thermo_damp.or.(b%shake.neqv.a%shake)) return
+          if (b%npot == 1) then
+            if (b%cvtype(1) /= a%cvtype(1).or.b%mtd(1)%mtdtype /= b%cvtype(1)) return
+            if (b%cvtype(1) /= cv_rmsd.and.b%cvtype(1) /= cv_rmsd_static) return
+            if (b%mtd(1)%cvdump_fs /= a%mtd(1)%cvdump_fs.or.b%mtd(1)%maxsave /= a%mtd(1)%maxsave) return
+            if (allocated(b%mtd(1)%atinclude).neqv.allocated(a%mtd(1)%atinclude)) return
+            if (allocated(b%mtd(1)%atinclude)) then
+              if (any(b%mtd(1)%atinclude.neqv.a%mtd(1)%atinclude)) return
+              if (count(b%mtd(1)%atinclude) < 3) return
+            end if
+            if (b%cvtype(1) == cv_rmsd_static) then
+              if (allocated(b%mtd(1)%biasfile).neqv.allocated(a%mtd(1)%biasfile)) return
+              if (allocated(b%mtd(1)%biasfile)) then
+                if (b%mtd(1)%biasfile /= a%mtd(1)%biasfile) return
+              else if (allocated(b%mtd(1)%cvxyz).and.allocated(a%mtd(1)%cvxyz)) then
+                if (size(b%mtd(1)%cvxyz) /= size(a%mtd(1)%cvxyz)) return
+                if (any(b%mtd(1)%cvxyz /= a%mtd(1)%cvxyz)) return
+              else
+                return
+              end if
+            end if
+          end if
+        end associate
+      end do
+    end associate
+    ok = .true.
+  end function dynamics_batchable
+
+!========================================================================================!
+  subroutine dynamics_batch(mols,dats,id,eshift,restat,restr0,restk,term,done)
+!*********************************************************************
+!* The simulations of subroutine dynamics, all at once and completely
+!* on the GPU: same integrator, thermostat, SHAKE and bias, same files.
+!* id      - topology registered with the GPU code
+!* eshift  - constant part of the energy
+!* rest*   - harmonic distance restraints
+!* term(i) - termination status as in subroutine dynamics
+!* done(i) - false: simulation i has to be done with subroutine dynamics
+!*********************************************************************
+    use gfnff_gpu,only:gfnff_gpu_md,gfnff_gpu_mdinput
+    type(coord),intent(inout) :: mols(:) !> unchanged
+    type(mddata),intent(inout),target :: dats(:)
+    integer,intent(in) :: id
+    real(wp),intent(in) :: eshift
+    integer,intent(in) :: restat(:,:)
+    real(wp),intent(in) :: restr0(:),restk(:)
+    integer,intent(out) :: term(:)
+    logical,intent(out) :: done(:)
+    type(gfnff_gpu_mdinput) :: md
+    integer :: n,i,k,m,io,nfreedom
+    real(wp) :: edum
+    real(wp),allocatable :: velo(:,:),ref(:,:)
+    character(len=256) :: tmp
+
+    done(:) = .false.
+    term(:) = 0
+    n = mols(1)%nat
+    md%nsim = size(dats)
+    m = md%nsim
+!>--- settings common to all simulations
+    do i = 1,m
+      call dats(i)%defaults()
+      nfreedom = 3*n
+      if (dats(i)%shake) then
+        nullify (dats(i)%shk%freezeptr)
+        call init_shake(n,mols(i)%at,mols(i)%xyz,dats(i)%shk,.false.)
+        dats(i)%nshake = dats(i)%shk%ncons
+        nfreedom = nfreedom-dats(i)%nshake
+      end if
+      if (dats(i)%nshake /= dats(1)%nshake) return
+      if (dats(i)%nshake > 0) then
+        if (any(dats(i)%shk%conslist /= dats(1)%shk%conslist)) return
+      end if
+    end do
+    associate (a => dats(1))
+      md%nsteps = a%length_steps
+      md%seglen = max(1,a%blockl)
+      md%sdump = a%sdump
+      md%dt = a%tstep*fstoau
+      if (a%thermostat) md%thermo = a%tstep/a%thermo_damp
+      md%ndofkb = float(nfreedom)*kB
+      md%maxcyc = a%shk%maxcyc
+      md%tol = a%shk%tolshake
+      allocate (md%mass(n))
+      do i = 1,n
+        md%mass(i) = ams(mols(1)%at(i))*amutoau
+        if (mols(1)%at(i) == 1.and.a%md_hmass > 0.0_wp) md%mass(i) = a%md_hmass*amutoau
+      end do
+      if (a%shake.and.a%nshake > 0) then
+        md%cons = a%shk%conslist
+        allocate (md%dist(a%nshake,m))
+        do i = 1,m
+          md%dist(:,i) = dats(i)%shk%distcons
+        end do
+      end if
+    end associate
+    if (size(restk) > 0) then
+      md%restat = restat
+      md%restr0 = restr0
+      md%restk = restk
+    end if
+!>--- starting velocities
+    allocate (md%tsoll(m),batch%x(3,n,m),batch%v(3,n,m),velo(3,n))
+    do i = 1,m
+      md%tsoll(i) = dats(i)%tsoll
+      edum = merge(1.0_wp,2.0_wp,dats(i)%thermostat)*dats(i)%tsoll*0.5_wp*kB*float(nfreedom)
+      call mdinitu(mols(i),dats(i),velo,md%mass,edum,.false.)
+      batch%x(:,:,i) = mols(i)%xyz
+      batch%v(:,:,i) = velo
+    end do
+!>--- metadynamics
+    if (dats(1)%simtype == type_mtd.and.dats(1)%npot == 1) then
+      do i = 1,m
+        call md_init_mtd(mols(i),dats(i),.false.)
+      end do
+      associate (p => dats(1)%mtd(1))
+        if (.not.allocated(p%cvxyz)) then
+          call cleanup()
+          return
+        end if
+        if (allocated(p%atinclude)) then
+          md%atoms = pack([(k,k=1,n)],p%atinclude)
+        else
+          md%atoms = [(k,k=1,n)]
+        end if
+        md%static = p%mtdtype == cv_rmsd_static
+        md%ncv = p%maxsave
+        md%cvstep = p%cvdumpstep
+        if (md%static) md%cv = p%cvxyz(:,md%atoms,:)
+      end associate
+      allocate (md%kpush(m),md%alpha(m),md%ramp(m))
+      do i = 1,m
+        md%kpush(i) = dats(i)%mtd(1)%kpush
+        md%alpha(i) = dats(i)%mtd(1)%alpha
+        md%ramp(i) = dats(i)%mtd(1)%ramp
+      end do
+      if (.not.md%static) then
+        allocate (md%pert(3,size(md%atoms),m),ref(3,n))
+        do i = 1,m
+          ref(:,:) = 0.0_wp
+          call rmsdcv_perturb(n,ref)
+          md%pert(:,:,i) = ref(:,md%atoms)
+        end do
+      end if
+    end if
+!>--- trajectory files
+    batch%eshift = eshift
+    batch%nat = n
+    batch%at = mols(1)%at
+    batch%dats => dats
+    batch%ndump = 0
+    allocate (batch%trj(m),batch%state(m),source=0)
+    k = (md%seglen-1)/max(1,md%sdump)+2
+    allocate (batch%xtrj(3,n,m,k),batch%etrj(m,k))
+    do i = 1,m
+      dats(i)%dumped = 0
+      if (allocated(dats(i)%trajectoryfile)) then
+        tmp = dats(i)%trajectoryfile
+      else
+        write (tmp,'(a,i0,a)') 'crest_',dats(i)%md_index,'.trj'
+      end if
+      open (newunit=batch%trj(i),file=trim(tmp))
+    end do
+!>--- and go
+    call gfnff_gpu_md(id,md,batch%x,batch%v,batch%state,batch%xtrj,batch%etrj,batch_segment,io)
+    do i = 1,m
+      close (batch%trj(i))
+      !> a structure outside the numerical range of the GPU code: repeat this simulation on the CPU
+      done(i) = io == 0.and.iand(batch%state(i),3) /= 1
+      if (.not.done(i)) dats(i)%dumped = 0
+      if (batch%state(i) /= 0) term(i) = merge(2,1,dats(i)%dumped > 0)
+    end do
+    call cleanup()
+  contains
+    subroutine cleanup()
+      deallocate (batch%x,batch%v)
+      if (allocated(batch%trj)) deallocate (batch%trj,batch%state,batch%xtrj,batch%etrj,batch%at)
+      nullify (batch%dats)
+    end subroutine cleanup
+  end subroutine dynamics_batch
+
+  subroutine batch_segment(ctx,step,nsnap) bind(C)
+!************************************************************
+!* called by the GPU code after each block of steps: append
+!* the new snapshots to the trajectories, write restart files
+!************************************************************
+    use iso_c_binding,only:c_ptr,c_int
+    type(c_ptr),value :: ctx
+    integer(c_int),value :: step,nsnap
+    integer :: i,k,at_step
+    type(coord) :: mol
+    character(len=256) :: commentline
+    call initsignal()
+    associate (b => batch)
+      mol%nat = b%nat
+      mol%at = b%at
+      do i = 1,size(b%dats)
+        do k = 1,nsnap
+          !> the simulation may have ended before
+          at_step = (b%ndump+k)*b%dats(i)%sdump+1
+          if (b%state(i) /= 0.and.4*at_step+1 >= b%state(i)) exit
+          b%dats(i)%dumped = b%dats(i)%dumped+1
+          write (commentline,'(a,f22.12,1x,a)') 'Epot =',b%etrj(i,k)+b%eshift,''
+          call wrxyz(b%trj(i),b%nat,b%at,b%xtrj(:,:,i,k)*bohr,commentline)
+        end do
+        if (b%state(i) /= 0) cycle
+        mol%xyz = b%x(:,:,i)
+        call wrmdrestart(mol,b%dats(i),b%v(:,:,i),float(step)*b%dats(i)%tstep)
+      end do
+      b%ndump = b%ndump+nsnap
+    end associate
+  end subroutine batch_segment
 
 !========================================================================================!
   subroutine md_gpu_client(calc,delta)

@@ -21,24 +21,28 @@ module crest_gpu
 !* is then CERTIFIED by the fp64 CPU code: its energy is the one that
 !* is reported, and if its gradient does not fulfil the convergence
 !* threshold the structure is handed to the regular optimiser.
-!* MD/MTD: only energy and gradient come from the GPU, the propagation
-!* (thermostat, SHAKE, bias) is the unchanged fp64 code.
+!* MD/MTD: all simulations run together and completely on the GPU
+!* (gpu_md_run). If they need something the GPU code does not have, at
+!* least energy and gradient come from the GPU (gpu_md_begin) and the
+!* propagation is the regular fp64 code.
 !*
 !* CREST_GPU=off disables all of this, CREST_GPU=force skips the check
 !* whether the GPU is worth its start-up time.
 !**********************************************************************
-  use crest_parameters,only:wp,stdout
+  use crest_parameters,only:wp,sp,int64,stdout
   use crest_calculator
   use strucrd,only:coord
   use optimize_utils,only:get_optthr
   use gfnff_gpu
   use crest_tbgpu
   use optimize_module,only:optimize_geometry
+  use dynamics_module,only:mddata,dynamics_batch,dynamics_batchable
   use omp_lib,only:omp_get_wtime,omp_get_max_threads,omp_set_num_threads
   implicit none
   private
 
-  public :: gpu_relax,gpu_certify,gpu_report,gpu_md_begin
+  public :: gpu_relax,gpu_certify,gpu_report,gpu_md_begin,gpu_md_run
+  public :: gpu_rmsd
   public :: gpu_tb_begin,gpu_tb_optimize,gpu_tb_energies
 
   !> approximate start-up cost of the GPU code (driver + run-time compilation), s
@@ -176,6 +180,27 @@ contains  !> MODULE PROCEDURES START HERE
 #endif
   end subroutine share_topology
 
+  subroutine get_restraints(calc,ra,rr,rk)
+!*******************************************************************
+!* harmonic distance constraints (set for all bonds in GFN-FF
+!* conformer searches)
+!*******************************************************************
+    type(calcdata),intent(in) :: calc
+    integer,allocatable,intent(out) :: ra(:,:)
+    real(wp),allocatable,intent(out) :: rr(:),rk(:)
+    integer :: i,nr
+    nr = count(calc%cons(1:calc%nconstraints)%active)
+    allocate (ra(2,nr),rr(nr),rk(nr))
+    nr = 0
+    do i = 1,calc%nconstraints
+      if (.not.calc%cons(i)%active) cycle
+      nr = nr+1
+      ra(:,nr) = calc%cons(i)%atms(1:2)
+      rr(nr) = calc%cons(i)%ref(1)
+      rk(nr) = calc%cons(i)%fc(1)
+    end do
+  end subroutine get_restraints
+
 !========================================================================================!
   subroutine gpu_relax(calcs,nat,nall,at,xyz,state)
 !*******************************************************************
@@ -191,7 +216,7 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp),allocatable :: e(:),gn(:)
     integer,allocatable :: it(:),ra(:,:)
     real(wp),allocatable :: rr(:),rk(:)
-    integer :: id,io,olev,i,nr
+    integer :: id,io,olev
     real(wp) :: ethr,gthr,tcpu,t0
     state(:) = 0
     nchecked = 0
@@ -212,24 +237,13 @@ contains  !> MODULE PROCEDURES START HERE
     lastnat = nat
     olev = calcs(1)%optlev
     call get_optthr(nat,olev,calcs(1),ethr,gthr)
-    !> harmonic distance constraints (set for all bonds in GFN-FF conformer searches)
-    associate (c => calcs(1))
-      allocate (ra(2,c%nconstraints),rr(c%nconstraints),rk(c%nconstraints))
-      nr = 0
-      do i = 1,c%nconstraints
-        if (.not.c%cons(i)%active) cycle
-        nr = nr+1
-        ra(:,nr) = c%cons(i)%atms(1:2)
-        rr(nr) = c%cons(i)%ref(1)
-        rk(nr) = c%cons(i)%fc(1)
-      end do
-    end associate
+    call get_restraints(calcs(1),ra,rr,rk)
     allocate (e(nall),gn(nall),it(nall))
     t0 = omp_get_wtime()
     !> slightly tighter than requested, so that the fp64 check normally succeeds
     call gfnff_gpu_optimize(id,nat,nall,xyz,e,gn,it,state,ethr,0.9_wp*gthr, &
     &                       0.4_wp,max(10*calcs(1)%maxcycle,1000), &
-    &                       ra(:,1:nr),rr(1:nr),rk(1:nr),io)
+    &                       ra,rr,rk,io)
     if (io /= 0) then
       state(:) = 0
       write (stdout,'(1x,2a)') 'GPU optimisation failed, continuing on the CPU: ',gfnff_gpu_message()
@@ -285,6 +299,107 @@ contains  !> MODULE PROCEDURES START HERE
     if (npassed < nchecked) write (stdout,'(", ",i0,a)',advance='no') nchecked-npassed,' refined on the CPU'
     write (stdout,*)
   end subroutine gpu_report
+
+!========================================================================================!
+  subroutine gpu_rmsd(nat,nall,xyz,mask,npairs,offset,first,mirror,rmsd,done)
+!*******************************************************************
+!* RMSDs for the comparison of all structures in CREGEN, in fp64.
+!* Only atoms with mask > 0. Structure i is compared with
+!* first(i)...i-1, the results are rmsd(offset(i)+1...)
+!*******************************************************************
+    integer,intent(in) :: nat,nall,mask(nat),first(nall)
+    real(wp),intent(in) :: xyz(3,nat,nall)
+    integer(int64),intent(in) :: npairs,offset(nall)
+    logical,intent(in) :: mirror
+    real(sp),intent(inout) :: rmsd(*)
+    logical,intent(out) :: done
+    real(wp),allocatable :: x(:,:,:)
+    integer,allocatable :: atoms(:),j1(:)
+    real(wp) :: tcpu
+    integer(int64) :: m
+    integer :: i,n,io
+    done = .false.
+    n = count(mask > 0)
+    if (n < 1.or.npairs < 1) return
+    tcpu = real(npairs,wp)*(10.0_wp+0.3_wp*n)*1.0e-6_wp/omp_get_max_threads()
+    !> the GPU is not started just for a short comparison
+    if (tcpu < merge(0.01_wp,1.0_wp,lastnat /= 0.or.forced())) return
+    if (.not.gfnff_gpu_available()) return
+    !> the pairs of a structure have to be consecutive: true if the energies are sorted
+    allocate (j1(nall))
+    do i = 1,nall
+      if (i < nall) then
+        m = offset(i+1)-offset(i)
+      else
+        m = npairs-offset(i)
+      end if
+      j1(i) = i-int(m)
+      if (m > 0.and.j1(i) /= first(i)) return
+    end do
+    atoms = pack([(i,i=1,nat)],mask > 0)
+    allocate (x(3,n,nall))
+    !$omp parallel do
+    do i = 1,nall
+      x(:,:,i) = xyz(:,atoms,i)
+    end do
+    call gfnff_gpu_rmsd(n,nall,x,j1,mirror,rmsd,io)
+    done = io == 0
+  end subroutine gpu_rmsd
+
+!========================================================================================!
+  subroutine gpu_md_run(calcs,mols,mddats,term,done,more)
+!*******************************************************************
+!* Run the simulations mddats, starting from mols, on the GPU.
+!* done(i)=.false.: simulation i was not done, use subroutine dynamics
+!* more: factor by which the simulations to follow are longer than these
+!*******************************************************************
+    type(calcdata),intent(inout) :: calcs(:)
+    type(coord),intent(inout) :: mols(:)
+    type(mddata),intent(inout) :: mddats(:)
+    integer,intent(out) :: term(:)
+    logical,intent(out) :: done(:)
+    real(wp),intent(in),optional :: more
+    integer,allocatable :: ra(:,:)
+    real(wp),allocatable :: rr(:),rk(:),g(:,:,:),gref(:,:)
+    real(wp) :: tcpu,test,e(1),eref,eshift
+    integer :: id,io,T,st(1)
+    term(:) = 0
+    done(:) = .false.
+    if (.not.pure_gfnff(calcs(1),.false.)) return
+    if (.not.dynamics_batchable(mddats,calcs(1))) return
+    if (.not.gfnff_gpu_available()) return
+#ifdef WITH_GFNFF
+    associate (nat => mols(1)%nat,ff => calcs(1)%calcs(1))
+      call share_topology(calcs,nat,mols(1)%at,mols(1)%xyz,tcpu,io)
+      if (io /= 0) return
+      T = min(size(calcs),size(mddats))
+      test = tcpu*size(mddats)/T !> per time step
+      if (.not.forced().and.test < 1.0e-4_wp) return
+      if (present(more)) test = test*max(1.0_wp,more)
+      if (.not.worth_it(nat,test*mddats(1)%length_steps)) return
+      call gfnff_gpu_prepare(.true.,.true.)
+      id = gfnff_gpu_register(nat,mols(1)%at,ff%ff_dat)
+      if (id < 1) return
+      lastnat = nat
+      !> the same energy as with the CPU code?
+      allocate (g(3,nat,1),gref(3,nat))
+      call gfnff_gpu_batch(id,nat,1,reshape(mols(1)%xyz, [3,nat,1]),ff%ff_dat,e,g,st)
+      call get_restraints(calcs(1),ra,rr,rk)
+      if (st(1) /= 0) return
+      if (size(rk) == 0) then
+        call engrad(mols(1),calcs(1),eref,gref,io)
+        if (io /= 0) return
+        if (abs(e(1)-eref) > 2.0e-8_wp*nat+5.0e-6_wp.or.maxval(abs(g(:,:,1)-gref)) > 5.0e-5_wp) then
+          write (stdout,'(1x,a,es9.1,a)') 'GPU not used: it deviates from the CPU code by',abs(e(1)-eref),' Eh'
+          return
+        end if
+      end if
+      eshift = 0.0_wp
+      if (allocated(ff%ff_dat%solvation)) eshift = ff%ff_dat%solvation%gshift
+      call dynamics_batch(mols,mddats,id,eshift,ra,rr,rk,term,done)
+    end associate
+#endif
+  end subroutine gpu_md_run
 
 !========================================================================================!
   subroutine gpu_md_begin(calcs,mol,nsim,nsteps)

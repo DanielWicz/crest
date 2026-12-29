@@ -31,7 +31,12 @@ and falls back to the CPU if one of them is missing.
 
 ## What runs on the GPU
 
-- GFN-FF: optimisations, single points, MD and metadynamics.
+- GFN-FF: single points, and complete optimisations, MD and metadynamics runs. The simulations of a
+  search advance together on the GPU, with the integrator, thermostat, SHAKE and RMSD bias of
+  `src/dynamics`; the CPU is needed again after each block of steps, for trajectory and restart files.
+  Simulations with other settings (another thermostat, frozen atoms, wall potentials, ...)
+  run on the CPU and only take energies and gradients from the GPU.
+- The RMSDs in CREGEN for ensembles of any method, in double precision. The result is the same.
 - `--gfn2` and `--gxtb`, in the gas phase, with ALPB and with GBSA (g-xTB: ALPB for water and
   octanol): the same calculations, for all structures of an ensemble together. The `xtb`
   program is not started for them. Results are those of `xtb` within the SCF thresholds.
@@ -41,7 +46,8 @@ and falls back to the CPU if one of them is missing.
 ## Running
 
 The GPU is used automatically where it is faster. `CREST_GPU=off` disables it,
-`CREST_GPU=force` skips the check whether it is worth the start-up time,
+`CREST_GPU=force` skips the check whether it is worth the start-up time (a few seconds for a new
+molecule, to compile the kernels),
 `CREST_GPU_DEVICE=n` selects a device and `CREST_GPU_VERBOSE=1` reports what happens.
 
 Structures are most efficiently computed in batches of 32 or more. crest runs more optimisations

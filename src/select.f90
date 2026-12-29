@@ -63,7 +63,7 @@ subroutine mreclm(molcount,nat,at,xyz,molvec,bond,rcov,cn)
   integer :: at(nat),molvec(nat)
   real(wp) :: xyz(3,nat)
   real(wp) :: cn(nat),bond(nat,nat)
-  real(wp) :: bref(nat,nat)
+  real(wp),allocatable :: bref(:,:) !> not on the stack, this is called by threads
   real(wp) :: rcov(*)
   integer :: i
   logical :: taken(nat)
