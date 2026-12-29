@@ -28,6 +28,7 @@ subroutine env2calc(env,calc,molin)
   use crest_calculator
   use strucrd
   use iomod
+  use parse_hybrid,only:setup_hybrid_calc,level_add_cli_solvation
   implicit none
   !> INPUT
   type(systemdata),intent(inout) :: env
@@ -35,58 +36,26 @@ subroutine env2calc(env,calc,molin)
   !> OUTPUT
   type(calcdata) :: calc
   !> LOCAL
-  type(calculation_settings) :: cal,cal2
+  type(calculation_settings) :: cal,cal2,cal_rerank,cal_reopt
   type(coord) :: mol
+  logical :: ok
 
-!>--- Calculator level
-
-!>-- defaults to whatever env has selected or gfn0
-  call cal%create(trim(env%gfnver))
-  if (present(molin)) then
-    mol = molin
-  end if
-
-  cal%uhf = env%uhf
-  cal%chrg = env%chrg
-  if (cal%id == jobtype%xtbsys) then
-    cal%binary = trim(env%ProgName)
-  end if
-!>-- obtain WBOs OFF by default
-  cal%rdwbo = .false.
-  cal%rddip = .false.
-  !> except for SP runtype (from command line!)
-  if (env%crestver == crest_sp) then
-    cal%rdgrad = env%gradsp
-    if (cal%id .ne. jobtype%turbomole) then
-      cal%rdwbo = .true.
-      cal%rddip = .true.
-      cal%rdqat = .true.
-    else
-      if (.not.env%gradsp) then
-        cal%other = ''
-      end if
+!>--- Composite CLI method (A//B, A/sp/B, A/opt/B, A@B): two levels instead of one.
+!>    Only for the main setup (env%calc still empty); helper calls that derive
+!>    a single side-job level from env (WBOs, LMO centres, ...) keep one level.
+  if (len_trim(env%hybrid_mode) > 0.and.env%calc%ncalculations == 0) then
+    if (trim(env%gfnver2) .ne. '') then
+      write (stdout,'(/,a)') '**ERROR** --refine cannot be combined with a composite method flag,'
+      write (stdout,'(a)') '          which already defines the second level.'
+      call creststop(status_config)
     end if
+    call setup_hybrid_calc(env,calc,trim(env%hybrid_work),trim(env%hybrid_qual), &
+    &                      trim(env%hybrid_mode))
+    cal = calc%calcs(1)  !> workhorse, template for --rerank/--reopt below
+  else
+    call env2calc_single(cal)
+    call calc%add(cal)
   end if
-
-  !> implicit solvation
-  if (env%gbsa) then
-    if (index(env%solv,'gbsa') .ne. 0) then
-      cal%solvmodel = 'gbsa'
-    else if (index(env%solv,'alpb') .ne. 0) then
-      cal%solvmodel = 'alpb'
-    else
-      cal%solvmodel = 'unknown'
-    end if
-    cal%solvent = trim(env%solvent)
-    !> DRACO is applied by the xtb binary on top of the solvation model
-    if (allocated(env%draco)) cal%draco = env%draco
-  end if
-
-  !> do not reset parameters between calculations (opt for speed)
-  cal%apiclean = .false.
-
-  call cal%autocomplete(1)
-  call calc%add(cal)
 
 !>--- Refinement level
   if (trim(env%gfnver2) .ne. '') then
@@ -95,14 +64,9 @@ subroutine env2calc(env,calc,molin)
 
     cal2%chrg = cal%chrg
     cal2%uhf = cal%uhf
-    if (cal2%id == jobtype%xtbsys) then
-      cal2%binary = trim(env%ProgName)
-    end if
-    if (env%gbsa) then
-      cal2%solvmodel = cal%solvmodel
-      cal2%solvent = cal%solvent
-      if (allocated(cal%draco)) cal2%draco = cal%draco
-    end if
+    cal2%spin_polarized = cal%spin_polarized
+    call level_add_cli_solvation(env,cal2,ok)
+    if (.not.ok) call no_solvation_stop(trim(env%gfnver2))
 
     call cal2%autocomplete(2)
 
@@ -132,7 +96,107 @@ subroutine env2calc(env,calc,molin)
     call env%addrefine(env%refine_lvl_cli)
   end if
 
+!>--- Post-search SP reranking level (--rerank)
+  if (trim(env%rerank_lvl) .ne. '') then
+    call cal_rerank%create(trim(env%rerank_lvl))
+    cal_rerank%chrg = cal%chrg
+    cal_rerank%uhf  = cal%uhf
+    cal_rerank%spin_polarized = cal%spin_polarized
+    call level_add_cli_solvation(env,cal_rerank,ok)
+    if (.not.ok) call no_solvation_stop(trim(env%rerank_lvl))
+    call cal_rerank%autocomplete(2)
+    cal_rerank%refine_lvl = refine%post_sp
+    call calc%add(cal_rerank)
+  end if
+
+!>--- Post-search geometry re-optimization level (--reopt)
+  if (trim(env%reopt_lvl) .ne. '') then
+    call cal_reopt%create(trim(env%reopt_lvl))
+    cal_reopt%chrg = cal%chrg
+    cal_reopt%uhf  = cal%uhf
+    cal_reopt%spin_polarized = cal%spin_polarized
+    call level_add_cli_solvation(env,cal_reopt,ok)
+    if (.not.ok) call no_solvation_stop(trim(env%reopt_lvl))
+    call cal_reopt%autocomplete(2)
+    cal_reopt%refine_lvl = refine%post_reopt
+    call calc%add(cal_reopt)
+  end if
+
+  if (.not.allocated(env%calc%temperatures)) then
+    if (.not.allocated(env%thermo%temps)) then
+      call env%thermo%get_temps()
+    end if
+    env%calc%nt = env%thermo%ntemps
+    allocate (env%calc%temperatures(env%calc%nt),source=0.0_wp)
+
+    env%calc%temperatures = env%thermo%temps
+    env%calc%ithr = env%thermo%ithr
+    env%calc%sthr = env%thermo%sthr
+    env%calc%fscal = env%thermo%fscal
+  end if
+
   return
+contains
+
+  subroutine env2calc_single(cal)
+!>--- single calculation level from the CLI method (defaults to GFN2)
+    type(calculation_settings),intent(out) :: cal
+    call cal%create(trim(env%gfnver))
+    if (present(molin)) then
+      mol = molin
+    end if
+
+    cal%uhf = env%uhf
+    call cal%sync_multiplicity()   !> keep the multiplicity store aligned with uhf
+    cal%chrg = env%chrg
+    cal%spin_polarized = env%spin_polarized
+!>-- obtain WBOs OFF by default
+    cal%rdwbo = .false.
+    cal%rddip = .false.
+    !> except for SP runtype (from command line!)
+    if (env%crestver == crest_sp) then
+      cal%rdgrad = env%gradsp
+      !> ORCA/Turbomole drivers and fmlip-relay MLIPs do not provide
+      !> WBOs/dipoles/charges to read back
+      if (cal%id .ne. jobtype%turbomole .and. cal%id .ne. jobtype%orca &
+      &   .and. cal%id .ne. jobtype%mlip) then
+        cal%rdwbo = .true.
+        cal%rddip = .true.
+        cal%rdqat = .true.
+      else if (cal%id == jobtype%turbomole .or. cal%id == jobtype%orca) then
+        if (.not.env%gradsp) then
+          cal%other = ''
+        end if
+      end if
+    end if
+
+    !> do not reset parameters between calculations (opt for speed)
+    cal%apiclean = .false.
+
+    ! ── ORCA driver set up from CLI (--orca <template> <exe>) ───────────
+    if (trim(env%gfnver) == '--orca') then
+      cal%id = jobtype%orca
+      if (allocated(env%orca_cmd)) then
+        cal%ORCA%cmd = trim(env%orca_cmd)
+        cal%binary = trim(env%orca_cmd)
+      end if
+      if (allocated(env%orca_template)) call cal%ORCA%read(trim(env%orca_template))
+    end if
+
+    !> implicit solvation; stop rather than silently running in the gas phase
+    call level_add_cli_solvation(env,cal,ok)
+    if (.not.ok) call no_solvation_stop(trim(env%gfnver))
+
+    call cal%autocomplete(1)
+  end subroutine env2calc_single
+
+  subroutine no_solvation_stop(method)
+    character(len=*),intent(in) :: method
+    write (stdout,'(/,a,a,a,a)') '**ERROR** implicit solvation (',trim(env%solv), &
+      & ') is not available for ',method
+    call creststop(status_config)
+  end subroutine no_solvation_stop
+
 end subroutine env2calc
 
 subroutine env2calc_setup(env)
@@ -170,121 +234,112 @@ subroutine env2calc_setup(env)
   ! env%calc = calc
 end subroutine env2calc_setup
 
-!================================================================================!
-subroutine env_apply_calclevel(env)
-!*********************************************************************************
-!* Re-apply env%gfnver as the METHOD (calculation level) of the already existing
-!* env%calc, in place.
-!*
-!* WHY THIS EXISTS (fail-open guard):
-!*   env%calc is built exactly once, in confparse (env2calc_setup), from the
-!*   env%gfnver that was active at the end of argument parsing. Several runtypes
-!*   -- QCG above all -- switch methods at RUNTIME by re-assigning env%gfnver
-!*   (e.g. env%gfnver = env%ensemble_opt for -enslvl, or env%freqver for
-!*   -freqlvl, see src/qcg/solvtool.f90). That assignment is only seen by the
-!*   legacy (CREST <3.0) routines. On the new calculator route the method
-!*   silently stayed whatever confparse had built, so CREST printed
-!*   "Method for ensemble search: <X>" while actually running <Y>.
-!*   This routine closes that gap. Keep it called next to EVERY runtime
-!*   env%gfnver re-assignment.
-!*
-!* Only the level-defining fields (id/other/binary/description) are replaced.
-!* Charge, spin, solvation, scratch directory, weights and all calcdata-level
-!* state (constraints, wall potentials, optimizer settings) are preserved.
-!*********************************************************************************
+subroutine env2calc_modify(env)
+!******************************************
+!* Modify the calc object within env with
+!* additional settings
+!******************************************
   use crest_parameters
   use crest_data
   use crest_calculator
+  use strucrd
+  use lwoniom_module
   implicit none
   !> INOUT
   type(systemdata),intent(inout) :: env
   !> LOCAL
-  integer :: j
-  integer :: s_chrg,s_uhf,s_refine_lvl,s_id
-  integer :: io_lvl
-  real(wp) :: s_weight
-  logical :: s_active,s_rdwbo,s_rddip,s_rdqat,s_rdgrad,s_apiclean
-  character(len=:),allocatable :: s_calcspace,s_solvmodel,s_solvent,s_draco
-  character(len=:),allocatable :: s_other,s_binary
+  integer :: i,j
 
-  if (env%legacy) return
-  if (env%calc%ncalculations < 1) return
-  if (len_trim(env%gfnver) < 1) return
+!>--- pass on opt-level to new calculator
+  env%calc%optlev = nint(env%optlev)
 
-  do j = 1,env%calc%ncalculations
-    !>--- save everything that create() would wipe but that is NOT part of
-    !>--- the method definition itself
-    s_chrg = env%calc%calcs(j)%chrg
-    s_uhf = env%calc%calcs(j)%uhf
-    s_refine_lvl = env%calc%calcs(j)%refine_lvl
-    s_weight = env%calc%calcs(j)%weight
-    s_active = env%calc%calcs(j)%active
-    s_rdwbo = env%calc%calcs(j)%rdwbo
-    s_rddip = env%calc%calcs(j)%rddip
-    s_rdqat = env%calc%calcs(j)%rdqat
-    s_rdgrad = env%calc%calcs(j)%rdgrad
-    s_apiclean = env%calc%calcs(j)%apiclean
-    if (allocated(env%calc%calcs(j)%calcspace)) s_calcspace = env%calc%calcs(j)%calcspace
-    if (allocated(env%calc%calcs(j)%solvmodel)) s_solvmodel = env%calc%calcs(j)%solvmodel
-    if (allocated(env%calc%calcs(j)%solvent)) s_solvent = env%calc%calcs(j)%solvent
-    if (allocated(env%calc%calcs(j)%draco)) s_draco = env%calc%calcs(j)%draco
-    !>--- also keep the OLD method definition so we can roll back if the new
-    !>--- level string is not one the modern calculator understands
-    s_id = env%calc%calcs(j)%id
-    if (allocated(env%calc%calcs(j)%other)) s_other = env%calc%calcs(j)%other
-    if (allocated(env%calc%calcs(j)%binary)) s_binary = env%calc%calcs(j)%binary
+!>--- the gfn1/gfn2 shortcuts run the xtb program, which crest can not ask for
+!>    spin polarization or an external field: use tblite in these cases
+  if (env%spin_polarized.or.allocated(env%ref%efield)) then
+    do i = 1,env%calc%ncalculations
+      associate (level => env%calc%calcs(i))
+        if (level%id /= jobtype%xtbsys.or..not.allocated(level%other)) cycle
+        if (allocated(level%draco)) cycle
+        select case (trim(level%other))
+        case ('--gfn 1')
+          level%tblitelvl = 1
+        case ('--gfn 2')
+          level%tblitelvl = 2
+        case default
+          cycle
+        end select
+        level%id = jobtype%tblite
+        deallocate (level%other)
+        if (allocated(level%binary)) deallocate (level%binary)
+      end associate
+    end do
+  end if
 
-    !>--- re-create the level. NOTE: create() calls deallocate() first, which
-    !>--- also drops the cached %calcfile/%gradfile/%systemcall -- exactly what
-    !>--- we want, because those bake in the old binary and scratch paths.
-    !>--- iostat is passed on purpose: create() is FATAL on an unknown level
-    !>--- string unless the caller says it can recover, and this caller can.
-    call env%calc%calcs(j)%create(trim(env%gfnver),iostat=io_lvl)
+!>--- pass electric field to tblite
+  if (allocated(env%ref%efield)) then
+    do i = 1,env%calc%ncalculations
+      if (env%calc%calcs(i)%id == jobtype%tblite) then
+        if (.not.allocated(env%calc%calcs(i)%efield)) allocate (env%calc%calcs(i)%efield(3),source=0.0_wp)
+        env%calc%calcs(i)%efield(1:3) = env%ref%efield(1:3)
+      end if
+    end do
+  end if
 
-    !>--- ROLLBACK GUARD: a level string create() does not know (e.g. the legacy
-    !>--- composite flags '--gfn2@gff') leaves id = jobtype%unknown = 0, i.e. a
-    !>--- dead calculator. In that case restore the previous method rather than
-    !>--- break the run.
-    if (io_lvl /= 0 .or. env%calc%calcs(j)%id == jobtype%unknown) then
-      env%calc%calcs(j)%id = s_id
-      if (allocated(s_other)) env%calc%calcs(j)%other = s_other
-      if (allocated(s_binary)) env%calc%calcs(j)%binary = s_binary
-      call env%calc%calcs(j)%autocomplete(j)
-      write (stdout,'(/,a,1x,a,1x,a)') '> WARNING: method',trim(env%gfnver), &
-      & 'is not available in the new calculator routines;'
-      write (stdout,'(a)') '>          keeping the previously selected level for this step.'
+  !>--- pass on the CLI SCF accuracy (--acc) to all tblite levels
+  if (env%scf_acc > 0.0_wp) then
+    do i = 1,env%calc%ncalculations
+      if (env%calc%calcs(i)%id == jobtype%tblite) env%calc%calcs(i)%accuracy = env%scf_acc
+    end do
+  end if
+
+  !>--- pass on CLI optimizer choice (--optengine, --anctrust, ...)
+  if (env%cli_opt_engine /= -99) env%calc%opt_engine = env%cli_opt_engine
+  if (env%cli_anc_trust >= 0) then
+    env%calc%anc%trust = (env%cli_anc_trust == 1)
+    env%calc%anc%trust_set = .true.
+  end if
+
+  !>--- pass on CEH guess flag
+  if (env%ceh_guess) then
+    do i = 1,env%calc%ncalculations
+      env%calc%calcs(i)%ceh_guess = env%ceh_guess
+    end do
+  end if
+
+  !>--- pass on spin-polarized flag
+  if (env%spin_polarized) then
+    do i = 1,env%calc%ncalculations
+      env%calc%calcs(i)%spin_polarized = env%spin_polarized
+    end do
+  end if
+
+!>--- ONIOM setup from toml file
+  if (allocated(env%ONIOM_toml)) then
+    if (.not.allocated(env%calc%ONIOM)) allocate (env%calc%ONIOM)
+    call ONIOM_read_toml(env%ONIOM_toml,env%nat,env%ref%at,env%ref%xyz,env%calc%ONIOM)
+    call env%calc%ONIOMexpand()
+  end if
+
+!>--- pass on thermo data to the calculator
+  if (.not.allocated(env%calc%temperatures)) then
+    if (.not.allocated(env%thermo%temps)) then
+      call env%thermo%get_temps()
     end if
+    env%calc%nt = env%thermo%ntemps
+    allocate (env%calc%temperatures(env%calc%nt),source=0.0_wp)
 
-    !>--- restore
-    env%calc%calcs(j)%chrg = s_chrg
-    env%calc%calcs(j)%uhf = s_uhf
-    env%calc%calcs(j)%refine_lvl = s_refine_lvl
-    env%calc%calcs(j)%weight = s_weight
-    env%calc%calcs(j)%active = s_active
-    env%calc%calcs(j)%rdwbo = s_rdwbo
-    env%calc%calcs(j)%rddip = s_rddip
-    env%calc%calcs(j)%rdqat = s_rdqat
-    env%calc%calcs(j)%rdgrad = s_rdgrad
-    env%calc%calcs(j)%apiclean = s_apiclean
-    if (allocated(s_calcspace)) env%calc%calcs(j)%calcspace = s_calcspace
-    if (allocated(s_solvmodel)) env%calc%calcs(j)%solvmodel = s_solvmodel
-    if (allocated(s_solvent)) env%calc%calcs(j)%solvent = s_solvent
-    if (allocated(s_draco)) env%calc%calcs(j)%draco = s_draco
-    !>--- the xtb subprocess route must keep pointing at the user's binary
-    if (env%calc%calcs(j)%id == jobtype%xtbsys) then
-      env%calc%calcs(j)%binary = trim(env%ProgName)
-    end if
+    env%calc%temperatures = env%thermo%temps
+    env%calc%ithr = env%thermo%ithr
+    env%calc%sthr = env%thermo%sthr
+    env%calc%fscal = env%thermo%fscal
+    env%calc%emodel = env%thermo%emodel
+  end if
 
-    if (allocated(s_calcspace)) deallocate (s_calcspace)
-    if (allocated(s_solvmodel)) deallocate (s_solvmodel)
-    if (allocated(s_solvent)) deallocate (s_solvent)
-    if (allocated(s_draco)) deallocate (s_draco)
-    if (allocated(s_other)) deallocate (s_other)
-    if (allocated(s_binary)) deallocate (s_binary)
-  end do
+! ── apply GFN-FF special cases for CLI-only setups ───────────────
+!   Also a safety net for refine_queue; duplicate-level guard is idempotent.
+  call env_calcdat_specialcases(env)
 
-  return
-end subroutine env_apply_calclevel
+end subroutine env2calc_modify
 
 !================================================================================!
 subroutine confscript2i(env,tim)
@@ -296,10 +351,10 @@ subroutine confscript2i(env,tim)
   if (env%legacy) then
     call confscript2i_legacy(env,tim)
   else
-    if (.not.env%entropic) then
-      call crest_search_imtdgc(env,tim)
+    if (env%crestver == crest_imtdsmtd) then  !> -v4 and -entropy
+      call crest_search_imtdsmtd(env,tim)
     else
-      call crest_search_entropy(env,tim)
+      call crest_search_imtdgc(env,tim)
     end if
   end if
 end subroutine confscript2i
@@ -422,6 +477,29 @@ subroutine thermo_wrap(env,pr,nat,at,xyz,dirname, &
   use crest_parameters,only:wp
   use crest_data
   implicit none
+  interface
+    !> explicit, because thermo_wrap_new has optional arguments
+    subroutine thermo_wrap_new(env,pr,nat,at,xyz,dirname, &
+            &  nt,temps,et,ht,gt,stot,bhess,spart,symnum,ohess,rmsdout)
+      use crest_parameters,only:wp
+      use crest_data
+      implicit none
+      type(systemdata) :: env
+      logical,intent(in) :: pr
+      integer,intent(in) :: nat
+      integer,intent(inout) :: at(nat)
+      real(wp),intent(inout) :: xyz(3,nat)
+      character(len=*) :: dirname
+      integer,intent(in)  :: nt
+      real(wp),intent(in)  :: temps(nt)
+      logical,intent(in) :: bhess
+      real(wp),intent(out) :: et(nt),ht(nt),gt(nt),stot(nt)
+      real(wp),intent(out),optional :: spart(3,nt)
+      real(wp),intent(out),optional :: symnum
+      logical,intent(in),optional :: ohess
+      real(wp),intent(out),optional :: rmsdout
+    end subroutine thermo_wrap_new
+  end interface
   !> INPUT
   type(systemdata) :: env
   logical,intent(in) :: pr
@@ -496,7 +574,9 @@ subroutine trialOPT(env)
   if (env%crestver == crest_trialopt) then
 !>-- if we reach this point in the standalone trialopt the geometry is ok!
     write (stdout,*)
-    stop 'Geometry ok!'
+    write (stdout,*) 'Geometry ok!'
+    write (stdout,*)
+    call creststop(status_normal)
   end if
 end subroutine trialOPT
 

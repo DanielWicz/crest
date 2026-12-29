@@ -50,6 +50,7 @@ subroutine crest_refine(env,input,output)
   integer,allocatable  :: at(:)
   integer :: nrefine,refine_stage
   integer :: nfail,jj
+  type(coord),allocatable :: structures(:)
   logical,allocatable :: okmask(:)
   !> Energy handed to a structure whose refinement failed. This is the
   !> convention the rest of CREST already uses for failed optimizations
@@ -64,21 +65,34 @@ subroutine crest_refine(env,input,output)
   else
     outname = input  !> overwrite
   end if
- 
-!>--- presorting step, if necessary
-  if(env%refine_presort)then
-    call newcregen(env,0,input)
-    call rename('crest_ensemble.xyz',input)
+
+  if(.not.allocated(env%refine_queue))then
+    call rename(trim(input),trim(output))
+    return
   endif
 
+!>--- presorting step, if necessary
+  if (env%refine_presort) then
+    call newcregen(env,0,input)
+    call rename('crest_ensemble.xyz',input)
+  end if
+
 !>--- read in
-  call rdensemble(input,nat,nall,at,xyz,eread)
-  allocate (etmp(nall),source=0.0_wp)
+!  call rdensemble(input,nat,nall,at,xyz,eread)
+!  allocate (etmp(nall),source=0.0_wp)
+!!>>>>>>>>>>>>>>>>>>>>>>>>>>>><<<<<<<<<<<<<<<<<<<<<<<<<<<<<!
+!!>--- Important: crest_sploop requires coordinates in Bohrs
+!  xyz = xyz/bohr
+!!>>>>>>>>>>>>>>>>>>>>>>>>>>>><<<<<<<<<<<<<<<<<<<<<<<<<<<<<!
+  call rdensembleparam(input,nat,nall)
+  allocate (xyz(3,nat,nall),at(nat),etmp(nall),eread(nall))
+  call rdensemble(input,nall,structures)
+  at(:) = structures(1)%at(:)
+  do j = 1,nall
+    eread(j) = structures(j)%energy
+    xyz(1:3,1:nat,j) = structures(j)%xyz(1:3,1:nat)
+  end do
   allocate (okmask(nall),source=.true.)
-!>>>>>>>>>>>>>>>>>>>>>>>>>>>><<<<<<<<<<<<<<<<<<<<<<<<<<<<<!
-!>--- Important: crest_sploop requires coordinates in Bohrs
-    xyz = xyz / bohr
-!>>>>>>>>>>>>>>>>>>>>>>>>>>>><<<<<<<<<<<<<<<<<<<<<<<<<<<<<!
 
 !===========================================================!
   DO_REFINE: if (allocated(env%refine_queue)) then
@@ -96,21 +110,22 @@ subroutine crest_refine(env,input,output)
       !>--- A refinement stage with no live calculator behind it would quietly
       !>--- re-rank the whole ensemble at whatever potential_core returns for an
       !>--- unimplemented job type. Refuse instead.
-      if (refine_stage /= refine%confsolv) then
-        if (.not.refine_stage_is_live(env,refine_stage)) then
-          write (stderr,'(/,a,1x,i0,1x,a)') '**ERROR** refinement stage', &
-          & refine_stage,'has no usable calculation level behind it.'
-          write (stderr,'(a)') '          Refusing to re-rank the ensemble with it.'
-          flush (stderr)
-          env%iostatus_meta = status_failed
-          return
-        end if
+      if (.not.refine_stage_is_live(env,refine_stage)) then
+        write (stderr,'(/,a,1x,i0,1x,a)') '**ERROR** refinement stage', &
+        & refine_stage,'has no usable calculation level behind it.'
+        write (stderr,'(a)') '          Refusing to re-rank the ensemble with it.'
+        flush (stderr)
+        env%iostatus_meta = status_failed
+        return
       end if
 
       select case (refine_stage)
       case (refine%singlepoint)
         write (stdout,'("> Singlepoint re-ranking for ",i0," structures")') nall
-        call crest_sploop(env,nat,nall,at,xyz,eread,ok=okmask)
+        do j = 1,nall
+          structures(j)%xyz(1:3,1:nat) = xyz(1:3,1:nat,j)
+        end do
+        call crest_sploop(env,nall,structures,eread,ok=okmask)
         !> A failed singlepoint leaves eread = 0.0 Eh, which is NOT "no energy":
         !> it is above every real total energy and would look like a legitimate,
         !> very high-lying structure. Mark it with the standard failure energy.
@@ -120,7 +135,10 @@ subroutine crest_refine(env,input,output)
 
       case (refine%correction)
         write (stdout,'("> Additive correction for ",i0," structures")') nall
-        call crest_sploop(env,nat,nall,at,xyz,etmp,ok=okmask)
+        do j = 1,nall
+          structures(j)%xyz(1:3,1:nat) = xyz(1:3,1:nat,j)
+        end do
+        call crest_sploop(env,nall,structures,etmp,ok=okmask)
         !> PHYSICS: this branch is the dangerous one. It used to add etmp
         !> unconditionally, and a failed structure contributed etmp = 0.0, so it
         !> stayed on the UNCORRECTED level while every competitor moved to the
@@ -141,24 +159,22 @@ subroutine crest_refine(env,input,output)
         write (stdout,'("> Geometry optimization of ",i0," structures")') nall
         !> crest_oloop already assigns its own +1.0 failure energy and leaves
         !> the input geometry in place for structures that did not optimize.
-        call crest_oloop(env,nat,nall,at,xyz,eread,.false.)
+        do j = 1,nall
+          structures(j)%xyz(1:3,1:nat) = xyz(1:3,1:nat,j)
+        end do
+        call crest_oloop(env,nall,structures,.false.)
+        do j = 1,nall
+          xyz(1:3,1:nat,j) = structures(j)%xyz(1:3,1:nat)
+          eread(j) = structures(j)%energy
+        end do
 
-      case(refine%confsolv)
-        call new_ompautoset(env,'subprocess',1,t1,t2)
-        write (stdout,'("> ConfSolv: ΔΔGsoln estimation from 3D directed message passing neural networks (D-MPNN)")')
-        call confsolv_request( input, nall, t2, etmp, io)
-        if(io == 0)then
-        eread(:) = etmp(:)*kcaltoau  !> since CREGEN deals with Eh energies
-        else
-        !> Silently keeping the old energies here would report a solution-phase
-        !> ranking that is really the gas-phase one. Fail instead.
-        write (stderr,'(/,a)') '**ERROR** ConfSolv request failed; the ensemble was NOT rescored.'
-        flush (stderr)
-        env%iostatus_meta = status_failed
-        return
-        endif
+      case (refine%deltaG)
+        write (stdout,'("> Free energy correction (δG) for ",i0," structures")') nall
+        call crest_hessloop(env,nat,nall,at,xyz,etmp)
+        eread(:) = eread(:)+etmp(:)
+
       end select
-      write(stdout,*) 
+      write (stdout,*)
     end do
 
     !> reset the refinement stage of the calculator
@@ -168,15 +184,17 @@ subroutine crest_refine(env,input,output)
   end if DO_REFINE
 !===========================================================!
 
-!>>>>>>>>>>>>>>>>>>>>>>>>>>>><<<<<<<<<<<<<<<<<<<<<<<<<<<<<!
-!>--- Important: ensemble file must be written in AA
-  xyz = xyz / angstrom
-!>>>>>>>>>>>>>>>>>>>>>>>>>>>><<<<<<<<<<<<<<<<<<<<<<<<<<<<<!
-!>--- write output ensemble
-  call wrensemble(outname,nat,nall,at,xyz,eread)
+!>--- sync refined energies and coordinates back into coord structures
+  do j = 1,nall
+    structures(j)%energy = eread(j)
+    structures(j)%xyz(1:3,1:nat) = xyz(1:3,1:nat,j)
+    structures(j)%wrextxyz = .true.
+  end do
+!>--- write output ensemble in extxyz format
+  call wrensemble(outname,nall,structures)
 
 !===========================================================!
-  deallocate (etmp,eread,xyz,at)
+  deallocate (etmp,eread,xyz,at,structures)
   if (allocated(okmask)) deallocate (okmask)
   return
 

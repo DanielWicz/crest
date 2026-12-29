@@ -29,7 +29,8 @@ module gfnff_gpu
   use gfnff_interface,only:gfnff_data
   use gfnff_param,only:gffVersion,gfnff_thresholds,sqrtZr4r2
   use gfnff_rab,only:gfnffdrab
-  use gfnff_solvation_solv_kernel,only:gbKernel
+  use gfnff_solv_kernel,only:gbKernel
+  use gfnff_geometry,only:lin
 #endif
   implicit none
   private
@@ -381,14 +382,15 @@ contains  !> MODULE PROCEDURES START HERE
     integer,allocatable,target :: alist(:,:),tlist(:,:),b3(:,:),st(:,:),ab(:,:),hl(:,:),xl(:,:),bl(:,:)
     integer,allocatable,target :: bah(:,:),bb(:,:,:),bn(:),nrhb(:),nb(:,:),bp(:,:),frag(:)
     real(wp),allocatable,target :: rab0(:),rabdcn(:,:),vb(:,:),va(:,:),vt(:,:),anb(:,:),r42(:)
-    real(wp),allocatable :: cn0(:),dcn0(:,:,:),grab(:,:,:)
-    integer :: m,nst
+    real(wp),allocatable :: cn0(:),gfac(:,:)
+    integer :: m,nst,i,j
 
     id = -1
     if (gffcu_available() < 1) return
     if (.not. (allocated(dat%topo).and.allocated(dat%param).and.allocated(dat%neigh).and.allocated(dat%cell))) return
     if (dat%cell%npbc /= 0.or.dat%neigh%numctr /= 1) return
     if (dat%version == gffVersion%harmonic2020.or.dat%version == gffVersion%mcgfnff2023) return
+    if (dat%version == gffVersion%conformer2020) return !> other bond stretching term
     if (dat%topo%nfrag < 1.or.nat < 2) return
     if (allocated(dat%solvation)) then
       if (dat%solvation%kernel /= gbKernel%p16.or.dat%solvation%lsalt) return
@@ -411,8 +413,17 @@ contains  !> MODULE PROCEDURES START HERE
       frag = t%fraglist(1:nat); in%frag = c_loc(frag)
       in%qfrag = c_loc(t%qfrag); in%chi = c_loc(t%chieeq); in%gam = c_loc(t%gameeq)
       in%alp2 = c_loc(t%alpeeq); in%qa = c_loc(t%qa); in%cnf = c_loc(p%cnf)
-      anb = t%alphanb(1:nat,1:nat,1); in%alphanb = c_loc(anb)
       bp = ng%bpair(1:nat,1:nat,1); in%bpair = c_loc(bp)
+      !> the library keeps one triangle and scales H...H pairs by their bond
+      !> count when they are used; the kernels take the full matrix
+      allocate (anb(nat,nat))
+      do j = 1,nat
+        do i = 1,nat
+          anb(i,j) = t%alphanb(lin(i,j))
+          if (at(i) == 1.and.at(j) == 1) anb(i,j) = anb(i,j)*t%hhrep(bp(i,j))
+        end do
+      end do
+      in%alphanb = c_loc(anb)
       in%zeta = c_loc(t%zetac6); in%d3r0 = c_loc(p%d3r0)
       r42 = sqrtZr4r2; in%r4r2 = c_loc(r42)
       in%rcov = c_loc(p%rcov); in%rad = c_loc(p%rad); in%repa = c_loc(p%repa); in%repz = c_loc(p%repz)
@@ -425,10 +436,11 @@ contains  !> MODULE PROCEDURES START HERE
       bl = 0; vb = 0.0_wp; rab0 = 0.0_wp; rabdcn = 0.0_wp; nrhb = 0
       if (ng%nbond > 0) then
         bl(:,:) = ng%blist(1:3,1:ng%nbond); vb(:,:) = ng%vbond(1:3,1:ng%nbond); nrhb(:) = ng%nr_hb(1:ng%nbond)
-        allocate (cn0(nat),dcn0(3,nat,nat),grab(3,nat,ng%nbond),source=0.0_wp)
+        allocate (cn0(nat),source=0.0_wp)
+        allocate (gfac(3,ng%nbond))
         rab0(:) = vb(1,:)
-        call gfnffdrab(nat,at,cn0,dcn0,ng%nbond,bl,rab0,grab,rabdcn)
-        deallocate (cn0,dcn0,grab)
+        call gfnffdrab(nat,at,cn0,ng%nbond,bl,rab0,gfac,rabdcn)
+        deallocate (cn0,gfac)
       end if
       in%blist = c_loc(bl); in%vbond = c_loc(vb); in%rab0 = c_loc(rab0); in%rabdcn = c_loc(rabdcn); in%nrhb = c_loc(nrhb)
       if (any(nrhb > 0)) then
@@ -448,12 +460,6 @@ contains  !> MODULE PROCEDURES START HERE
       if (allocated(t%sTorsl)) nst = size(t%sTorsl,2)
       in%nstors = nst
       call icopy(st,t%sTorsl,6,nst); in%stors = c_loc(st)
-      !> The gfnff library calls sTors_eg(m,...) instead of sTors_eg(i,...), i.e. it
-      !> evaluates the LAST alkyne rotor nst times. The GPU has to give the energy of
-      !> the CPU code, so do the same until this is fixed in the library.
-      do m = 1,nst-1
-        st(:,m) = st(:,nst)
-      end do
       call icopy(ab,t%hbatABl,2,t%nathbAB); in%ablist = c_loc(ab)
       call icopy(hl,t%hbatHl,1,t%nathbH,2); in%hlist = c_loc(hl)
       call icopy(xl,t%xbatABl,5,t%natxbAB); in%xblist = c_loc(xl)

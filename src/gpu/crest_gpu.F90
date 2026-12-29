@@ -38,6 +38,7 @@ module crest_gpu
   use crest_tbgpu
   use optimize_module,only:optimize_geometry
   use dynamics_module,only:mddata,dynamics_batch,dynamics_batchable
+  use calc_type,only:optengine_ancopt,optengine_default
   use omp_lib,only:omp_get_wtime,omp_get_max_threads,omp_set_num_threads,omp_get_thread_num
   implicit none
   private
@@ -225,7 +226,9 @@ contains  !> MODULE PROCEDURES START HERE
     nchecked = 0
     npassed = 0
     if (nall < 2.or..not.pure_gfnff(calcs(1),.false.)) return
-    if (calcs(1)%opt_engine /= 0.or.calcs(1)%tsopt) return
+    !> the default for pure force fields is ANCopt
+    if (calcs(1)%opt_engine /= optengine_ancopt.and.calcs(1)%opt_engine /= optengine_default) return
+    if (calcs(1)%tsopt) return
     if (.not.gfnff_gpu_available()) return
 #ifdef WITH_GFNFF
     call share_topology(calcs,nat,at,xyz(:,:,1),tcpu,io)
@@ -451,6 +454,9 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: id,io,T,st(1)
     term(:) = 0
     done(:) = .false.
+    do io = 1,size(mols)
+      if (allocated(mols(io)%lat)) return !> no periodic boundaries on the GPU
+    end do
     if (.not.pure_gfnff(calcs(1),.false.)) return
     if (.not.dynamics_batchable(mddats,calcs(1))) return
     if (.not.gfnff_gpu_available()) return
@@ -482,7 +488,8 @@ contains  !> MODULE PROCEDURES START HERE
       end if
       eshift = 0.0_wp
       if (allocated(ff%ff_dat%solvation)) eshift = ff%ff_dat%solvation%gshift
-      call dynamics_batch(mols,mddats,id,eshift,ra,rr,rk,term,done,again)
+      call dynamics_batch(mols,mddats,id,eshift,ra,rr,rk,term,done,again, &
+      &                   extxyz=calcs(1)%logextxyz)
     end associate
 #endif
   end subroutine gpu_md_run
@@ -502,6 +509,7 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp),allocatable :: x(:,:,:),g(:,:,:),e(:)
     integer,allocatable :: st(:)
     logical :: used
+    if (allocated(mol%lat)) return !> no periodic boundaries on the GPU
     call gpu_tb_begin(calcs,mol%nat,mol%at,mol%xyz,nsteps*nsim,used)
     if (used) write (stdout,'(1x,a)') 'energies and gradients of the simulations are evaluated on the GPU'
     if (.not.pure_gfnff(calcs(1),.true.)) return
@@ -664,6 +672,15 @@ contains  !> MODULE PROCEDURES START HERE
     allocate (pool%elevel(calcs(1)%ncalculations,nall),source=0.0_wp)
     allocate (pool%io(nall),source=-1)
     allocate (pool%calcs(n),source=calcs(1))
+    !> upstream's default would choose intopt or the trust radius ANCopt here, which have
+    !> not been run in these threads: keep the classic ANCopt
+    do i = 1,n
+      if (pool%calcs(i)%opt_engine == optengine_default) then
+        pool%calcs(i)%opt_engine = optengine_ancopt
+        pool%calcs(i)%anc%trust = .false.
+        pool%calcs(i)%anc%trust_set = .true.
+      end if
+    end do
     do i = 1,n
       call tbgpu_clients(pool%calcs(i),1)
     end do

@@ -40,6 +40,7 @@ subroutine trialMD_calculator(env)
   use crest_calculator
   use dynamics_module
   use crest_gpu,only:gpu_md_run
+  use gfnff_api,only:gfnff_api_share_topology
   use strucrd
   use iomod
   implicit none
@@ -61,11 +62,10 @@ subroutine trialMD_calculator(env)
   type(timer) :: profiler
 
   type(calcdata) :: tmpcalc
-  type(calcdata) :: calcstart
+  type(calcdata),allocatable :: calcstart(:)
   real(wp) :: energy
   real(wp),allocatable :: grd(:,:)
-  integer :: T,Tn
-  type(calcdata) :: gcalc(1)
+  integer :: T,Tn,ii,j
   type(coord) :: gmol(1)
   type(mddata) :: gmd(1)
   integer :: gterm(1)
@@ -94,13 +94,13 @@ subroutine trialMD_calculator(env)
   if (allocated(env%ref%wbo)) then  !> should be allocated from main program
     MDSTART%shk%wbo = env%ref%wbo
   else !> otherwise, obtain from scratch
-    tmpcalc = env%calc
+    call tmpcalc%copy(env%calc)
     mol = molstart
     tmpcalc%calcs(1)%rdwbo = .true. !> obtain WBOs
-    allocate(grd(3,mol%nat))
+    allocate (grd(3,mol%nat))
     call engrad(mol,tmpcalc,energy,grd,io)
-    call move_alloc(tmpcalc%calcs(1)%wbo, env%ref%wbo)
-    deallocate(grd)
+    call move_alloc(tmpcalc%calcs(1)%wbo,env%ref%wbo)
+    deallocate (grd)
     call tmpcalc%reset()
     MDSTART%shk%wbo = env%ref%wbo
   end if
@@ -111,8 +111,6 @@ subroutine trialMD_calculator(env)
   MTD%mtdtype = cv_rmsd
   MTD%cvdump_fs = 550.0_wp
   call MDSTART%add(MTD)
-  calcstart = env%calc !> Save clean state before loop
-
   pr = .false. !> supress stdout printout of MD
 
 !>--- Header
@@ -122,6 +120,17 @@ subroutine trialMD_calculator(env)
 !>--- Iterative loop, since it is also tested if the MD runs at all
   counter = 1
   maxiter = 6
+
+!>--- temporary clean calculation storage per iteration
+  allocate (calcstart(maxiter))
+  do ii = 1,maxiter
+    call calcstart(ii)%copy(env%calc)
+    do j = 1,env%calc%ncalculations
+      call gfnff_api_share_topology(env%calc%calcs(j)%ff_dat, &
+      &    calcstart(ii)%calcs(j)%ff_dat,molstart%nat)
+    end do
+  end do
+
   tstep = MDSTART%tstep
   shakemode = MDSTART%shk%shake_mode
   call profiler%init(maxiter)
@@ -129,8 +138,7 @@ subroutine trialMD_calculator(env)
 
 !>--- Restore initial starting geometry
     mol = molstart
-!>--- Restore clean calculation state
-    env%calc = calcstart
+
 !>--- Modify MD output trajectory
     MD = MDSTART
     MD%tstep = tstep
@@ -144,19 +152,17 @@ subroutine trialMD_calculator(env)
     !================================!
     call profiler%start(counter)
     !> on the GPU like the simulations to follow, if possible
-    gcalc(1) = env%calc
     gmol(1) = mol
     gmd(1) = MD
     call mdautoset(gmd(1),io)
-    call gpu_md_run(gcalc,gmol,gmd,gterm,gdone,env%mdtime*max(1,env%nmetadyn)/MD%length_ps/max(1,env%threads))
-    !> the force field topology has been set up: all later calculations have to use the same one
-    env%calc = gcalc(1)
+    call gpu_md_run(calcstart(counter:counter),gmol,gmd,gterm,gdone, &
+    &    env%mdtime*max(1,env%nmetadyn)/MD%length_ps/max(1,env%threads))
     if (gdone(1)) then
       io = gterm(1)
       MD%length_steps = gmd(1)%length_steps
     else
       io = 1
-      call dynamics(mol,MD,env%calc,pr,io)
+      call dynamics(mol,MD,calcstart(counter),pr,io)
     end if
     call profiler%stop(counter)
     !================================!
@@ -200,6 +206,13 @@ subroutine trialMD_calculator(env)
     end if
 !>--- End loop
   end do iterativ
+
+!>--- all later calculations have to use the force field topology of the trial MTD
+  do j = 1,env%calc%ncalculations
+    call gfnff_api_share_topology(calcstart(counter)%calcs(j)%ff_dat, &
+    &    env%calc%calcs(j)%ff_dat,mol%nat)
+  end do
+  deallocate (calcstart)
 
 !>--- transfer final settings to global settings
   env%mdstep = MD%tstep
@@ -326,28 +339,28 @@ subroutine trialOPT_calculator(env)
 !>--- setup
   call env%ref%to(mol)
   call env%ref%to(molopt)
-  allocate(grd(3,mol%nat), source=0.0_wp)
-  tmpcalc = env%calc  !> create copy of calculator
-  tmpcalc%optlev = -1 !> set loose convergence thresholds 
+  allocate (grd(3,mol%nat),source=0.0_wp)
+  call tmpcalc%copy(env%calc)  !> create copy of calculator
+  tmpcalc%optlev = -1 !> set loose convergence thresholds
 
 !>--- perform geometry optimization
-  pr = .false. !> stdout printout
-  wr = .true.  !> write crestopt.log
-  if(wr)then
-    call remove('crestopt.log')
-  endif 
+  pr = env%crestver == crest_trialopt
+  wr = .true.  !> write crestopt.log.xyz
+  if (wr) then
+    call remove('crestopt.log.xyz')
+  end if
   call optimize_geometry(mol,molopt,tmpcalc,energy,grd,pr,wr,io)
 
-!>--- check success 
+!>--- check success
   success = (io == 0)
   call trialOPT_warning(env,molopt,success)
 !>--- if the checks were successfull, env%ref is overwritten
   env%ref%nat = molopt%nat
   env%ref%at = molopt%at
   env%ref%xyz = molopt%xyz
-  env%ref%etot = energy  
+  env%ref%etot = energy
 
-  deallocate(grd) 
+  deallocate (grd)
 end subroutine trialOPT_calculator
 
 !========================================================================================!
@@ -376,7 +389,7 @@ subroutine trialOPT_warning(env,mol,success)
   if (.not.success) then
     write (stdout,*)
     write (stdout,*) ' Initial geometry optimization failed!'
-    write (stdout,*) ' Please check your input and, if present, crestopt.log.'
+    write (stdout,*) ' Please check your input and, if present, crestopt.log.xyz.'
     call creststop(status_failed)
   end if
   write (stdout,*) 'Geometry successfully optimized.'
@@ -420,7 +433,7 @@ subroutine trialOPT_warning(env,mol,success)
         if (env%legacy) then
           write (stdout,'(1x,a)') 'You can check the optimization trajectory in the "xtbopt.log" file.'
         else
-          write (stdout,'(1x,a)') 'You can check the optimization trajectory in the "crestopt.log" file.'
+          write (stdout,'(1x,a)') 'You can check the optimization trajectory in the "crestopt.log.xyz" file.'
         end if
         write (stdout,'(1x,a)') 'Try either of these options:'
         write (stdout,'(/,4x,a)') 'A) Pre-optimize your input seperately and use the optimized'

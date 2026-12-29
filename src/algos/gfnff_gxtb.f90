@@ -32,6 +32,7 @@ module gfnff_gxtb_module
   use gxtb_reopt_module
   use miscdata,only:rcov
   use crest_cn_module
+  use cregen_utils,only:bondtotopo
   implicit none
   private
 
@@ -319,7 +320,7 @@ contains
     bond = 0.0_wp
     call calc_ncoord(nat,atdum,cref,rcov,cn,400.0_wp,bond)
     if (allocated(env%excludeTOPO)) then
-      call bondtotopo_excl(nat,at,bond,cn,ntopo,toporef,neighmat,env%excludeTOPO)
+      call bondtotopo(nat,at,bond,cn,ntopo,toporef,neighmat,excl=env%excludeTOPO)
     else
       call bondtotopo(nat,at,bond,cn,ntopo,toporef,neighmat)
     end if
@@ -330,7 +331,7 @@ contains
       bond = 0.0_wp
       call calc_ncoord(nat,at,c1,rcov,cn,400.0_wp,bond)
       if (allocated(env%excludeTOPO)) then
-        call bondtotopo_excl(nat,at,bond,cn,ntopo,topoj,neighmat,env%excludeTOPO)
+        call bondtotopo(nat,at,bond,cn,ntopo,topoj,neighmat,excl=env%excludeTOPO)
       else
         call bondtotopo(nat,at,bond,cn,ntopo,topoj,neighmat)
       end if

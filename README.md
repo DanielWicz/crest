@@ -26,18 +26,29 @@ a variety of capabilities for creation and analysis of structure ensembles.<br> 
 The CREST documentation with installation instructions and application examples is hosted at: <br>
 <div align="center">
 
-[![Documentation](https://img.shields.io/badge/documentation-crest--lab.github.io%2Fcrest--docs%2F-gold)](https://crest-lab.github.io/crest-docs/)
+:book: [![Documentation](https://img.shields.io/badge/documentation-crest--lab.github.io%2Fcrest--docs%2F-gold)](https://crest-lab.github.io/crest-docs/) :book:
 
 
 </div>
+
+## What's new in version 3.1
+
+The complete(ish) list of changes is given in the [release notes](https://crest-lab.github.io/crest-docs/page/releases/release_current.html).
+Two changes affect existing workflows:
+
+- A runtype has to be requested explicitly. `crest struc.xyz` alone no longer starts a conformer search; use, e.g.,
+  ```bash
+  crest struc.xyz --imtdgc --gfn2
+  ```
+- Ensembles, optimized structures and trajectories are written in the extended XYZ format. Plain XYZ output can be restored with `--noextxyz`, or globally with `export CREST_EXTXYZ=0` (see the [documentation](https://crest-lab.github.io/crest-docs/page/documentation/coords.html)).
 
 ## Installation quick guide
 
 There are multiple possible ways of installing CREST. Detailed build instructions can be found at <https://crest-lab.github.io/crest-docs/page/installation>.
 
-> [!WARNING]  
-> For any installation make sure that you have correctly installed and sourced the [`xtb`](https://github.com/grimme-lab/xtb) program before attempting any calculations with CREST.
-> **While `xtb` is technically not needed for the primary runtypes of CREST versions >3.0 thanks to an integration of [`tblite`](https://github.com/tblite/tblite), some functionalities, like QCG, still require it!**
+> [!NOTE]
+> Since version 3.0, CREST performs its calculations with built-in libraries (GFN*n*-xTB via [`tblite`](https://github.com/tblite/tblite), GFN-FF, GFN0-xTB) and does **not** require the [`xtb`](https://github.com/grimme-lab/xtb) program. With version 3.1 this also holds for QCG and the aISS docking.
+> An `xtb` binary is only needed for the `-legacy` mode and, for the time being, for g-xTB calculations.
 
 ##
 
@@ -48,18 +59,21 @@ There are multiple possible ways of installing CREST. Detailed build instruction
 The *statically linked* binaries can be found at the [release page](https://github.com/crest-lab/crest/releases) of this repository.
 The most recent program version is automatically build (both Meson/Intel and CMake/GNU) from the main branch and can be found at the [continous release page](https://github.com/crest-lab/crest/releases/tag/latest), or directly download them here:
 
-[![Download (GNU)](https://img.shields.io/badge/download-GNU_build_binary-green)](https://github.com/crest-lab/crest/releases/download/latest/crest-gnu-12-ubuntu-latest.tar.xz)
-[![Download (ifort)](https://img.shields.io/badge/download-ifort_build_binary-blue.svg)](https://github.com/crest-lab/crest/releases/download/latest/crest-intel-2023.1.0-ubuntu-latest.tar.xz)
+[![Download (GNU, Linux x86_64)](https://img.shields.io/badge/download-GNU_build_binary_(Linux_x86__64)-green)](https://github.com/crest-lab/crest/releases/download/latest/crest-gnu-14-linux-x86_64.tar.xz)
+[![Download (ifx, Linux x86_64)](https://img.shields.io/badge/download-ifx_build_binary_(Linux_x86__64)-blue.svg)](https://github.com/crest-lab/crest/releases/download/latest/crest-intel-2025.3-linux-x86_64.tar.xz)
+[![Download (GNU, Linux aarch64)](https://img.shields.io/badge/download-GNU_build_binary_(Linux_aarch64)-green)](https://github.com/crest-lab/crest/releases/download/latest/crest-gnu-14-linux-aarch64.tar.xz)
+[![Download (GNU, macOS arm64)](https://img.shields.io/badge/download-GNU_build_binary_(macOS_arm64)-lightgrey)](https://github.com/crest-lab/crest/releases/download/latest/crest-gnu-14-darwin-arm64.tar.xz)
 
 Simply unpack the binary  and add it to your *PATH* variable.
 ```bash
-tar -xf crest-gnu-12-ubuntu-latest.tar.xz
+tar -xf crest-gnu-14-linux-x86_64.tar.xz
 ```
 or
 ```bash
-tar -xf crest-intel-2023.1.0-ubuntu-latest.tar.xz
+tar -xf crest-intel-2025.3-linux-x86_64.tar.xz
 ```
-The program should be directly executable.
+The Linux binaries are statically linked and should be directly executable.
+The macOS binary is dynamically linked and requires Homebrew GCC and OpenBLAS at runtime.
 
 ##
 
@@ -86,29 +100,32 @@ The conda-forge distribution is based on a *dynamically linked* CMake/GNU build.
 <h4>Tested builds</h4>
 <!--blank line after HTML-->
 
-![CI workflow](https://github.com/crest-lab/crest/actions/workflows/build.yml/badge.svg)
+![CI workflow](https://github.com/crest-lab/crest/actions/workflows/build-CI.yml/badge.svg)
 
-Working and tested builds of CREST (mostly on Ubuntu 20.04 LTS):
+Working and tested builds of CREST:
 
-| Build System | Compiler | Linear Algebra Backend | Build type     | Status     | Note |
-|--------------|----------|------------------------|:--------------:|:----------:|:----:|
-| CMake 3.30.2 | GNU (gcc 14.1.0)  | [libopenblas 0.3.27](https://anaconda.org/conda-forge/libopenblas) | dynamic | ✅ ||
-| CMake 3.30.2 | GNU (gcc 12.3.0)  | [libopenblas-dev](https://packages.debian.org/stable/libdevel/libopenblas-dev) | static  | ✅ | [![Download (GNU)](https://img.shields.io/badge/download-GNU_build_binary-green)](https://github.com/crest-lab/crest/releases/download/latest/crest-gnu-12-ubuntu-latest.tar.xz)|
-| CMake 3.28.3 | [Intel (`ifort`/`icc` 2021.9.0)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/toolkits.html)   | [MKL static (oneAPI 2023.1)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) | dynamic | ⚠️  | OpenMP/MKL problem ([#285](https://github.com/crest-lab/crest/issues/285)) |
-| Meson 1.2.0 | [Intel (`ifort`/`icx` 2023.1.0)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/toolkits.html)   | [MKL static (oneAPI 2023.1)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) | static  | ✅ | [![Download (ifort)](https://img.shields.io/badge/download-ifort_build_binary-blue.svg)](https://github.com/crest-lab/crest/releases/download/latest/crest-intel-2023.1.0-ubuntu-latest.tar.xz) |
+| Build System | Compiler | Linear Algebra Backend | Build type | Note |
+|--------------|----------|------------------------|:----------:|:----:|
+| CMake 3.31.6 | GNU (gcc 14.3.0, conda-forge) | [libopenblas 0.3.31](https://anaconda.org/conda-forge/libopenblas) (conda-forge) | dynamic |  |
+| CMake 3.31.6 | GNU (gcc 14.3.0, conda-forge) | [libopenblas 0.3.31](https://anaconda.org/conda-forge/libopenblas) (conda-forge) | static | [![Download (GNU)](https://img.shields.io/badge/download-GNU_build_binary-green)](https://github.com/crest-lab/crest/releases/download/latest/crest-gnu-14-linux-x86_64.tar.xz) |
+| CMake 3.31.6 | [Intel (`ifx`/`icx` 2025.3)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/toolkits.html) | [MKL (oneAPI 2025.3)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) | static | |
+| Meson 1.10.1 | GNU (gcc 14.3.0, conda-forge) | [libopenblas 0.3.31](https://anaconda.org/conda-forge/libopenblas) (conda-forge) | dynamic | |
+| Meson 1.10.1 | GNU (gcc 14.3.0, conda-forge) | [libopenblas 0.3.31](https://anaconda.org/conda-forge/libopenblas) (conda-forge) | static | |
+| Meson 1.10.1 | [Intel (`ifx`/`icx` 2025.3)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/toolkits.html) | [MKL (oneAPI 2025.3)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) | dynamic | |
+| Meson 1.10.1 | [Intel (`ifx`/`icx` 2025.3)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/toolkits.html) | [MKL (oneAPI 2025.3)](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) | static | [![Download (ifx)](https://img.shields.io/badge/download-ifx_build_binary-blue.svg)](https://github.com/crest-lab/crest/releases/download/latest/crest-intel-2025.3-linux-x86_64.tar.xz) |
 
 
 Generally, subprojects should be initialized for the *default* build options, which can be done by 
 ```bash
-git submodule init
-git submodule update
+git submodule update --init --recursive
 ```
+Repeat this command after every `git pull`, since the pinned subproject versions change between CREST versions.
 For more information about builds including subprojects see [here](./subprojects/README.md).
 
 Some basic build instructions can be found in the following dropdown tabs:
 
-
-
+<table>
+<tr><td>
 <details open>
 <summary><h4><code>CMake</code> build</h4></summary>
 <!-- blank line to recover markdown format-->
@@ -126,29 +143,34 @@ make -C _build
 ```bash
 make test -C _build
 ```
-The `CMake` build typically requires access to shared libraries of LAPACK and OpenMP. They must be present in the library paths at compile and runtime.
-Alternatively, a static build can be selected by using `-DSTATICBUILD=true` in the CMake setup step. The current static build with GNU compilers is available from the [**continous release page**](https://github.com/crest-lab/crest/releases/tag/latest). 
+The `CMake` build requires shared libraries of LAPACK/BLAS (e.g. OpenBLAS) and OpenMP at compile and runtime.
+Alternatively, a static build can be selected by using `-DSTATICBUILD=true` in the CMake setup step. The current static build with GNU compilers is available from the [**continous release page**](https://github.com/crest-lab/crest/releases/tag/latest).
 </details>
-
+</td></tr>
+<tr><td>
 <details>
 <summary><h4><code>meson</code> build</h4></summary>
 <!-- blank line to recover markdown format-->
 
-For the setup an configuration of meson see also the [meson setup](https://github.com/grimme-lab/xtb/blob/master/meson/README.adoc) page hosted at the `xtb` repository.
-The chain of commands to build CREST with meson is:
+For the setup and configuration of meson see also the [meson setup](https://github.com/grimme-lab/xtb/blob/master/meson/README.adoc) page hosted at the `xtb` repository.
 
+**Intel (`ifx`/`icx`) + MKL** (recommended for static release binaries):
 ```bash
-export FC=ifort CC=icc
-meson setup _build --prefix=$PWD/_dist
+source /opt/intel/oneapi/setvars.sh
+meson setup _build --native-file config/intel-llvm.ini -Dlapack=mkl --prefix=$PWD/_dist
 meson install -C _build
 ```
 
-The `meson` build of CREST is mainly focused on and tested with the Intel `ifort`/`icc` compilers.
-When using newer versions of Intel's oneAPI, replacing `icc` with `icx` should work. Please refrain from using `ifx` instead of `ifort`, however.
-When attempting to build with `gfortran` and `gcc`, add `-Dla_backend=mkl` to the meson setup command. Compatibility with the GNU compilers might be limited. We recommend the CMake build (see the corresponding section) in this instance.
+**GNU (`gfortran`/`gcc`) + OpenBLAS**:
+```bash
+export FC=gfortran CC=gcc
+meson setup _build -Dlapack=openblas --prefix=$PWD/_dist
+meson install -C _build
+```
 
-By default the `meson` build will create a **statically** linked binary.
 </details>
+</td></tr>
+</table>
 
 
 ---
@@ -268,7 +290,7 @@ By default the `meson` build will create a **statically** linked binary.
 
 ### License
 
-CREST is free software: you can redistribute it and/or modify it under the terms of the GNU Lesser General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+CREST is free software: you can redistribute it and/or modify it under the terms of the [GNU Lesser General Public License](https://www.gnu.org/licenses/lgpl-3.0) as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
 
 CREST is distributed in the hope that it will be useful, but without any warranty; without even the implied warranty of merchantability or fitness for a particular purpose. See the GNU Lesser General Public License for more details.
 

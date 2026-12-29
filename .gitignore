@@ -2,7 +2,10 @@
 *.mod
 *.tgz
 *.i90
+*.bak
 *__genmod.f90
+.s*
+.c*
 github_bin/
 build_majestix
 build_commands
@@ -17,3 +20,7 @@ subprojects/crest_cudakernels
 gfnff_kernels*
 gfnff_cuda.c
 gfnff_cuda.h
+subprojects/.wraplock
+meson_build/
+meson_build_*
+utils/

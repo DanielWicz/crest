@@ -109,6 +109,7 @@ contains  !> MODULE PROCEDURES START HERE
     select case (level%id)
     case (jobtype%tblite)
       if (level%tblitelvl == 2) method_of = 2
+      if (level%tblitelvl == 7) method_of = 3 !> g-xTB of tblite (WITH_GXTB)
     case (jobtype%xtbsys)
       if (.not.allocated(level%other)) return
       select case (trim(adjustl(level%other)))
@@ -135,6 +136,7 @@ contains  !> MODULE PROCEDURES START HERE
     &  lastmsg = 'properties besides energy and gradient are requested'
     if (level%numgrad.or.level%prstdout.or.level%pr) lastmsg = 'numerical gradient or additional output requested'
     if (allocated(level%draco)) lastmsg = 'DRACO radii depend on the structure'
+    if (level%spin_polarized.or.allocated(level%efield)) lastmsg = 'spin polarization or external field'
     if (level%restart.or.allocated(level%refcharges).or.allocated(level%getsasa)) lastmsg = 'special settings of the level'
     if (allocated(level%tbliteparam)) lastmsg = 'parameter file'
     if (allocated(level%solvmodel).and.allocated(level%solvent)) then
