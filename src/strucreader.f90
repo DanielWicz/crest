@@ -135,7 +135,7 @@ module strucrd
   public :: pdbdata
   public :: coord
   public :: ensemble
-  public :: coordline
+  public :: coordline,f2010
   public :: get_atlist
 
 !=========================================================================================!
@@ -285,6 +285,13 @@ contains  !> MODULE PROCEDURES START HERE
     natref = 0
     inquire (file=fname,exist=ex)
     if (.not.ex) return
+    if (quickparam(fname,nat,nall,conformdum)) then
+      if (present(conform)) conform = conformdum
+      return
+    end if
+    conformdum = .true.
+    nat = 0
+    nall = 0
     open (newunit=ich,file=fname)
     do
       read (ich,*,iostat=io) dum
@@ -332,6 +339,7 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: dum
     character(len=512) :: line
     character(len=6) :: sym
+    character(len=512),allocatable :: comments(:)
     if (.not.allocated(xyz).or..not.allocated(at)) then
       call rdensembleparam(fname,nat,nall)
     end if
@@ -339,6 +347,15 @@ contains  !> MODULE PROCEDURES START HERE
     if (.not.allocated(at)) allocate (at(nat))
     if (.not.allocated(eread)) allocate (eread(nall))
 
+    allocate (comments(nall))
+    if (quickensemble(fname,nat,nall,at,xyz,comments)) then
+!$omp parallel do
+      do i = 1,nall
+        eread(i) = grepenergy(comments(i))
+      end do
+!$omp end parallel do
+      return
+    end if
     eread = 0.0_wp
     xyz = 0.0_wp
     open (newunit=ich,file=fname)
@@ -396,6 +413,7 @@ contains  !> MODULE PROCEDURES START HERE
     end if
     if (.not.allocated(xyz)) allocate (xyz(3,nat,nall))
     if (.not.allocated(at)) allocate (at(nat))
+    if (quickensemble(fname,nat,nall,at,xyz)) return
     io = 0
     xyz = 0.0_wp
     open (newunit=ich,file=fname)
@@ -449,6 +467,16 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: dum,nallnew
     character(len=512) :: line
     character(len=6) :: sym
+    character(len=512),allocatable :: lines(:)
+    allocate (lines(nall),atdum(nat))
+    if (quickensemble(fname,nat,nall,atdum,xyz,lines)) then
+      at(:) = atdum(:)
+      do i = 1,nall
+        comments(i) = trim(lines(i))
+      end do
+      return
+    end if
+    deallocate (lines,atdum)
     io = 0
     xyz = 0.0_wp
     k = 0
@@ -632,10 +660,27 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp) :: er(nall)
     integer :: i,j,k,ich,io
     logical :: ex
+    integer,parameter :: nblock = 256
+    character(len=64),allocatable :: lines(:,:)
 
     open (newunit=ich,file=fname,status='replace')
-    do i = 1,nall
-      call wrxyz(ich,nat,at,xyz(:,:,i),er(i))
+    !> format in blocks of structures with all threads
+    allocate (lines(nat+2,min(nall,nblock)))
+    do k = 1,nall,nblock
+!$omp parallel do default(shared) private(i,j)
+      do i = k,min(nall,k+nblock-1)
+        write (lines(1,i-k+1),'(2x,i0)') nat
+        write (lines(2,i-k+1),'(2x,f18.8)') er(i)
+        do j = 1,nat
+          lines(j+2,i-k+1) = xyzline(at(j),xyz(:,j,i))
+        end do
+      end do
+!$omp end parallel do
+      do i = k,min(nall,k+nblock-1)
+        do j = 1,nat+2
+          write (ich,'(a)') trim(lines(j,i-k+1))
+        end do
+      end do
     end do
     close (ich)
 
@@ -1697,7 +1742,7 @@ contains  !> MODULE PROCEDURES START HERE
       write (ch,*)
     end if
     do j = 1,nat
-      write (ch,'(1x,a2,1x,3f20.10)') i2e(at(j),'nc'),xyz(1:3,j)
+      write (ch,'(a)') xyzline(at(j),xyz(:,j))
     end do
     return
   end subroutine wrxyz_channel
@@ -1727,7 +1772,7 @@ contains  !> MODULE PROCEDURES START HERE
     write (ch,'(2x,i0)') nat
     write (ch,'(2x,f18.8)') er
     do j = 1,nat
-      write (ch,'(1x,a2,1x,3f20.10)') i2e(at(j),'nc'),xyz(1:3,j)
+      write (ch,'(a)') xyzline(at(j),xyz(:,j))
     end do
     return
   end subroutine wrxyz_channel_energy
@@ -2007,6 +2052,199 @@ contains  !> MODULE PROCEDURES START HERE
 ! read a line of coordinates and determine by itself
 ! if the format is x,y,z,at or at,x,y,z
 !============================================================!
+  logical function quickparam(fname,nat,nall,conform) result(ok)
+!***************************************************************
+!* rdensembleparam for files in the usual format
+!***************************************************************
+    implicit none
+    character(len=*),intent(in) :: fname
+    integer,intent(out) :: nat,nall
+    logical,intent(out) :: conform
+    character(len=:),allocatable :: buf
+    character(len=10) :: sym
+    real(wp) :: x(3)
+    integer(int64),allocatable :: first(:)
+    logical,allocatable :: coordinates(:)
+    integer :: nl,l,n,natref,nbad
+    ok = .false.
+    nat = 0
+    nall = 0
+    natref = 0
+    conform = .true.
+    call slurp(fname,buf,first,nl)
+    if (nl < 1) return
+    allocate (coordinates(nl),source=.false.)
+    l = 1
+    do while (l <= nl)
+      n = headline(buf(first(l):first(l+1)-2))
+      if (n < 1.or.l+1+n > nl) return
+      if (nall == 0) natref = n
+      if (n /= natref) conform = .false.
+      coordinates(l+2:l+1+n) = .true.
+      nat = max(nat,n)
+      nall = nall+1
+      l = l+2+n
+    end do
+    nbad = 0
+!$omp parallel do default(shared) private(l,sym,x) reduction(+:nbad)
+    do l = 1,nl
+      if (.not.coordinates(l)) cycle
+      if (.not.quickline(buf(first(l):first(l+1)-2),sym,x)) nbad = nbad+1
+    end do
+!$omp end parallel do
+    ok = nbad == 0
+  end function quickparam
+
+  character(len=64) function xyzline(at,xyz) result(s)
+!***************************************************************
+!* line of an xyz file, format (1x,a2,1x,3f20.10)
+!***************************************************************
+    implicit none
+    integer,intent(in) :: at
+    real(wp),intent(in) :: xyz(3)
+    character(len=2) :: sym
+    if (at >= 1.and.at <= 118) then
+      sym = PSE(at)
+    else
+      sym = i2e(at,'nc')
+    end if
+    s = ' '//sym//' '//f2010(xyz(1))//f2010(xyz(2))//f2010(xyz(3))
+  end function xyzline
+
+  character(len=20) function f2010(x) result(s)
+!***************************************************************
+!* x in the format f20.10. Internal writes hold a lock, so they do
+!* not get faster with threads. Where the last digit is not certain
+!* they are still used, the result is always the same.
+!***************************************************************
+    implicit none
+    real(wp),intent(in) :: x
+    real(wp) :: y
+    integer(int64) :: m
+    integer :: i
+    y = abs(x)*1.0e10_wp
+    if (.not.y < 1.0e15_wp) then
+      write (s,'(f20.10)') x
+      return
+    end if
+    m = int(y,int64)
+    if (abs(y-real(m,wp)-0.5_wp) < 1.0e-3_wp+1.0e-15_wp*y) then
+      write (s,'(f20.10)') x
+      return
+    end if
+    if (y-real(m,wp) > 0.5_wp) m = m+1
+    if (m == 0) then
+      write (s,'(f20.10)') x
+      return
+    end if
+    s = ' '
+    do i = 20,1,-1
+      if (i == 10) then
+        s(i:i) = '.'
+        cycle
+      end if
+      if (m == 0.and.i < 9) exit
+      s(i:i) = achar(iachar('0')+int(mod(m,10_int64)))
+      m = m/10
+    end do
+    if (x < 0.0_wp) s(i:i) = '-'
+  end function f2010
+
+  subroutine slurp(fname,buf,first,nl)
+!***************************************************************
+!* read a file in one piece. Line i is buf(first(i):first(i+1)-2)
+!***************************************************************
+    implicit none
+    character(len=*),intent(in) :: fname
+    character(len=:),allocatable,intent(out) :: buf
+    integer(int64),allocatable,intent(out) :: first(:)
+    integer,intent(out) :: nl
+    integer(int64) :: n,i
+    integer :: ich,io
+    nl = 0
+    n = 0
+    open (newunit=ich,file=fname,access='stream',form='unformatted',status='old',action='read',iostat=io)
+    if (io /= 0) return
+    inquire (unit=ich,size=n)
+    if (n < 1) then
+      close (ich)
+      return
+    end if
+    allocate (character(len=n+1) :: buf)
+    read (ich,iostat=io) buf(1:n)
+    close (ich)
+    if (io /= 0) return
+    if (buf(n:n) /= new_line('a')) then
+      n = n+1
+      buf(n:n) = new_line('a')
+    end if
+    do i = 1,n
+      if (buf(i:i) == new_line('a')) nl = nl+1
+    end do
+    allocate (first(nl+1))
+    first(1) = 1
+    nl = 0
+    do i = 1,n
+      if (buf(i:i) == new_line('a')) then
+        nl = nl+1
+        first(nl+1) = i+1
+      end if
+    end do
+  end subroutine slurp
+
+  integer function headline(line) result(n)
+!***************************************************************
+!* number of atoms in the first line of a structure, -1: anything
+!* but an integer
+!***************************************************************
+    implicit none
+    character(len=*),intent(in) :: line
+    integer :: io
+    n = -1
+    if (len_trim(line) < 1.or.len_trim(line) > 12) return
+    if (verify(trim(line),' 0123456789') /= 0) return
+    if (index(trim(adjustl(line)),' ') /= 0) return
+    read (line,*,iostat=io) n
+    if (io /= 0) n = -1
+  end function headline
+
+  logical function quickensemble(fname,nat,nall,at,xyz,comments) result(ok)
+!***************************************************************
+!* Read an ensemble in the usual format, structures of the same
+!* size without gaps, with all threads.
+!* .false.: something is different, use the general routines
+!***************************************************************
+    implicit none
+    character(len=*),intent(in) :: fname
+    integer,intent(in) :: nat,nall
+    integer,intent(inout) :: at(nat)
+    real(wp),intent(inout) :: xyz(3,nat,nall)
+    character(len=*),intent(out),optional :: comments(nall)
+    character(len=:),allocatable :: buf
+    character(len=6) :: sym
+    integer(int64),allocatable :: first(:)
+    integer :: nl,i,j,l,nbad
+    ok = .false.
+    call slurp(fname,buf,first,nl)
+    if (nl < nall*(nat+2)) return
+    nbad = 0
+!$omp parallel do default(shared) private(i,j,l,sym) reduction(+:nbad)
+    do i = 1,nall
+      l = (i-1)*(nat+2)+1
+      if (headline(buf(first(l):first(l+1)-2)) /= nat) then
+        nbad = nbad+1
+        cycle
+      end if
+      if (present(comments)) comments(i) = buf(first(l+1):min(first(l+2)-2,first(l+1)+511))
+      do j = 1,nat
+        if (.not.quickline(buf(first(l+1+j):first(l+2+j)-2),sym,xyz(:,j,i))) nbad = nbad+1
+        if (i == nall) at(j) = e2i(sym)
+      end do
+    end do
+!$omp end parallel do
+    ok = nbad == 0
+  end function quickensemble
+
   logical function quickline(line,sym,xyz) result(ok)
 !***************************************************************
 !* Read the usual form of a line of an xyz file, "C 1.0 2.0 3.0".

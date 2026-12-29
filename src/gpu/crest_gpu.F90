@@ -20,7 +20,8 @@ module crest_gpu
 !* Optimisations: the GPU relaxes all structures at once. Each result
 !* is then CERTIFIED by the fp64 CPU code: its energy is the one that
 !* is reported, and if its gradient does not fulfil the convergence
-!* threshold the structure is handed to the regular optimiser.
+!* threshold the structure is handed to the regular optimiser. With the
+!* crude thresholds of a pre-optimisation this is done for a sample.
 !* MD/MTD: all simulations run together and completely on the GPU
 !* (gpu_md_run). If they need something the GPU code does not have, at
 !* least energy and gradient come from the GPU (gpu_md_begin) and the
@@ -37,7 +38,7 @@ module crest_gpu
   use crest_tbgpu
   use optimize_module,only:optimize_geometry
   use dynamics_module,only:mddata,dynamics_batch,dynamics_batchable
-  use omp_lib,only:omp_get_wtime,omp_get_max_threads,omp_set_num_threads
+  use omp_lib,only:omp_get_wtime,omp_get_max_threads,omp_set_num_threads,omp_get_thread_num
   implicit none
   private
 
@@ -202,7 +203,7 @@ contains  !> MODULE PROCEDURES START HERE
   end subroutine get_restraints
 
 !========================================================================================!
-  subroutine gpu_relax(calcs,nat,nall,at,xyz,state)
+  subroutine gpu_relax(calcs,nat,nall,at,xyz,state,energy,gnorm)
 !*******************************************************************
 !* Optimise the ensemble xyz (Bohr) on the GPU.
 !* state(i) = 0  structure i was not treated, xyz(:,:,i) unchanged
@@ -213,11 +214,13 @@ contains  !> MODULE PROCEDURES START HERE
     integer,intent(in) :: nat,nall,at(nat)
     real(wp),intent(inout) :: xyz(3,nat,nall)
     integer,intent(out) :: state(nall)
+    real(wp),intent(inout) :: energy(nall)
+    real(wp),allocatable,intent(out) :: gnorm(:)
     real(wp),allocatable :: e(:),gn(:)
     integer,allocatable :: it(:),ra(:,:)
     real(wp),allocatable :: rr(:),rk(:)
     integer :: id,io,olev
-    real(wp) :: ethr,gthr,tcpu,t0
+    real(wp) :: ethr,gthr,tcpu,t0,eshift
     state(:) = 0
     nchecked = 0
     npassed = 0
@@ -252,6 +255,18 @@ contains  !> MODULE PROCEDURES START HERE
     where (state == 2) state = 0
     write (stdout,'(1x,a,i0,a,i0,a,f0.2,a)') 'GPU relaxation: ',count(state == 1),' of ',nall, &
     &     ' structures converged in ',omp_get_wtime()-t0,' s, checking them in double precision'
+    !> finished, or converged but not checked in fp64
+    if (ethr > 9.0e-5_wp) then
+      eshift = 0.0_wp
+      associate (ff => calcs(1)%calcs(1)%ff_dat)
+        if (allocated(ff%solvation)) eshift = ff%solvation%gshift
+      end associate
+      e(:) = e(:)+eshift
+      call check_sample(calcs,nat,nall,at,xyz,e,state)
+      energy(:) = e(:)
+      call move_alloc(gn,gnorm)
+      allocate (gn(1))
+    end if
 #endif
   end subroutine gpu_relax
 
@@ -299,6 +314,49 @@ contains  !> MODULE PROCEDURES START HERE
     if (npassed < nchecked) write (stdout,'(", ",i0,a)',advance='no') nchecked-npassed,' refined on the CPU'
     write (stdout,*)
   end subroutine gpu_report
+
+!========================================================================================!
+  subroutine check_sample(calcs,nat,nall,at,xyz,e,state)
+!*******************************************************************
+!* Pre-optimisation: the structures will be optimised again, so the
+!* energies of the GPU (error below 1e-6 Eh) are good enough if those
+!* of a sample are confirmed. Then state changes from 1 to 2: finished.
+!*******************************************************************
+    type(calcdata),intent(inout) :: calcs(:)
+    integer,intent(in) :: nat,nall,at(nat)
+    real(wp),intent(in) :: xyz(3,nat,nall),e(nall)
+    integer,intent(inout) :: state(nall)
+    integer,parameter :: nsample = 32
+    type(coord) :: mol
+    real(wp) :: ecpu
+    real(wp),allocatable :: g(:,:)
+    integer :: i,k,t,nbad
+    logical :: ok
+    if (nall < 4*nsample) return
+    nbad = 0
+!$omp parallel default(shared) private(i,k,t,mol,ecpu,g,ok) reduction(+:nbad) num_threads(size(calcs))
+    t = omp_get_thread_num()+1
+    call omp_set_num_threads(1) !> of this thread: the energy code has parallel regions, too
+    allocate (g(3,nat))
+!$omp do schedule(dynamic)
+    do k = 1,nsample
+      i = 1+int((k-1)*real(nall-1,wp)/(nsample-1))
+      if (state(i) /= 1) cycle
+      mol%nat = nat
+      mol%at = at
+      mol%xyz = xyz(:,:,i)
+      call gpu_certify(mol,calcs(t),ecpu,g,ok)
+      if (.not.ok.or.abs(ecpu-e(i)) > 1.0e-6_wp+2.0e-8_wp*nat) nbad = nbad+1
+    end do
+!$omp end do
+!$omp end parallel
+    if (nbad > 0) then
+      nchecked = 0
+      npassed = 0
+      return
+    end if
+    where (state == 1) state = 2
+  end subroutine check_sample
 
 !========================================================================================!
   subroutine gpu_rmsd(nat,nall,xyz,mask,npairs,offset,first,mirror,rmsd,done)

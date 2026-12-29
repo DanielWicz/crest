@@ -321,7 +321,7 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   integer :: T,Tn  !> threads and threads per core
   logical :: nested,done
   integer,allocatable :: gpustate(:)
-  real(wp),allocatable :: gpugrad(:,:,:),gpulevel(:,:)
+  real(wp),allocatable :: gpugrad(:,:,:),gpulevel(:,:),gpunorm(:)
 
 !>--- decide wether to skip this call
   if (trackrestart(env)) then
@@ -395,9 +395,9 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
 
 !>--- relax all structures at once if there is a GPU (GFN-FF only)
   allocate (gpustate(nall),source=0)
-  call gpu_relax(calculations,nat,nall,at,xyz,gpustate)
-!>--- GFN2-xTB and g-xTB: the regular optimiser, with energies from the GPU in batches
   eread(:) = 0.0_wp
+  call gpu_relax(calculations,nat,nall,at,xyz,gpustate,eread,gpunorm)
+!>--- GFN2-xTB and g-xTB: the regular optimiser, with energies from the GPU in batches
   call gpu_tb_optimize(calculations,nat,nall,at,xyz,eread,gpulevel,gpugrad,gpustate)
 
 !>--- first progress printout (initializes progress variables)
@@ -447,8 +447,14 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
       io = 0
     else if (gpustate(zcopy) == 2) then
       energy = eread(zcopy)
-      grads(:,:,job) = gpugrad(:,:,zcopy)
-      calculations(job)%etmp = gpulevel(:,zcopy) !> printed with the ensemble
+      if (allocated(gpunorm)) then
+        grads(:,:,job) = 0.0_wp   !> only its norm is printed
+        grads(1,1,job) = gpunorm(zcopy)
+        calculations(job)%etmp = [energy]
+      else
+        grads(:,:,job) = gpugrad(:,:,zcopy)
+        calculations(job)%etmp = gpulevel(:,zcopy) !> printed with the ensemble
+      end if
       done = .true.
       io = 0
     end if

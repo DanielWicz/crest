@@ -34,6 +34,7 @@ and falls back to the CPU if one of them is missing.
 - GFN-FF: single points, and complete optimisations, MD and metadynamics runs. The simulations of a
   search advance together on the GPU, with the integrator, thermostat, SHAKE and RMSD bias of
   `src/dynamics`; the CPU is needed again after each block of steps, for trajectory and restart files.
+  If there are fewer simulations than the GPU has processors, several work on each of them.
   Simulations with other settings (another thermostat, frozen atoms, wall potentials, ...)
   run on the CPU and only take energies and gradients from the GPU.
 - The RMSDs in CREGEN for ensembles of any method, in double precision. The result is the same.
@@ -42,6 +43,10 @@ and falls back to the CPU if one of them is missing.
   program is not started for them. Results are those of `xtb` within the SCF thresholds.
 - Not: other properties than energy and gradient (dipole moments, bond orders), numerical
   Hessians, open shells with g-xTB, f elements. These are left to the CPU as before.
+
+Structures optimised on the GPU are checked in double precision on the CPU: their energy is the one which is
+used, and those whose gradient is not converged are finished by the regular optimiser. In crude pre-optimisations,
+which are followed by another optimisation, this is done for a sample of 32, and for all if one of these fails.
 
 ## Running
 
